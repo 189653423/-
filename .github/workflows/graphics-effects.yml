@@ -1,0 +1,38 @@
+name: Graphics effects Vulkan execution (no APK)
+on:
+  push:
+    branches: [stability-graphics]
+    paths: ['.github/workflows/graphics-effects.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  effects:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - run: bash staging/materialize.sh "$RUNNER_TEMP/idroid-src"
+      - name: Install Vulkan ICD and shader tooling
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y llvm spirv-tools spirv-cross mesa-vulkan-drivers vulkan-tools vulkan-validationlayers libvulkan1
+          vulkaninfo --summary
+      - name: Materialize exact patched translator
+        run: |
+          cd "$RUNNER_TEMP/idroid-src"
+          scripts/gpu-sources.sh metal2vulkan
+      - name: Execute framebuffer-fetch rendering
+        run: |
+          cd "$RUNNER_TEMP/idroid-src/work/src/metal2vulkan"
+          RUSTFLAGS='--cfg m2v_cpu_icd' cargo test --release -p metal2vulkan-runtime --lib tests::fetch -- --nocapture
+      - name: Execute imageblock operations
+        if: ${{ !cancelled() }}
+        run: |
+          cd "$RUNNER_TEMP/idroid-src/work/src/metal2vulkan"
+          RUSTFLAGS='--cfg m2v_cpu_icd' cargo test --release -p metal2vulkan-runtime --lib tests::imageblock -- --nocapture
+      - name: Execute render-pass operations
+        if: ${{ !cancelled() }}
+        run: |
+          cd "$RUNNER_TEMP/idroid-src/work/src/metal2vulkan"
+          RUSTFLAGS='--cfg m2v_cpu_icd' cargo test --release -p metal2vulkan-runtime --lib tests::render_pass -- --nocapture
