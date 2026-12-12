@@ -1,0 +1,101 @@
+name: Graphics regression gate (no APK)
+on:
+  push:
+    branches: [stability-graphics]
+    paths: ['graphics-lab/**', 'staging/**', '.github/workflows/graphics-gate.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  frame-state:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - run: bash staging/materialize.sh "$RUNNER_TEMP/idroid-src"
+      - name: Frame delivery, GPU write watermarks and undefined behavior checks
+        run: |
+          cd "$RUNNER_TEMP/idroid-src"
+          c++ -std=c++20 -O2 -Wall -Wextra -Werror -pthread tests/host/frame_state_test.cpp -o /tmp/frame-test
+          /tmp/frame-test
+          c++ -std=c++20 -O1 -g -fsanitize=undefined -fno-sanitize-recover=all -pthread tests/host/frame_state_test.cpp -o /tmp/frame-ubsan
+          /tmp/frame-ubsan
+          c++ -std=c++20 -O2 -Wall -Wextra -Werror -pthread tests/host/framehinttest.cpp -ldl -o /tmp/frame-hint
+          /tmp/frame-hint
+      - run: bash "$RUNNER_TEMP/idroid-src/scripts/test-stability-host.sh"
+  android-gpu:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - run: bash staging/materialize.sh "$RUNNER_TEMP/idroid-src"
+      - name: Materialize both pinned GPU dependencies
+        run: |
+          cd "$RUNNER_TEMP/idroid-src"
+          scripts/gpu-sources.sh reims-vgpu metal2vulkan
+      - name: Compile real Android GPU library and host, not APK
+        run: |
+          cd "$RUNNER_TEMP/idroid-src"
+          export ANDROID_NDK="$ANDROID_HOME/ndk/29.0.14206865"
+          if [ ! -d "$ANDROID_NDK" ]; then "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;29.0.14206865"; fi
+          (cd work/src/reims-vgpu; rustup toolchain install; rustup target add aarch64-linux-android)
+          scripts/build-gpu.sh lib host
+          test -s build/gpu/host/bin/gpu-host
+  shader:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - run: bash staging/materialize.sh "$RUNNER_TEMP/idroid-src"
+      - name: Install shader and Vulkan validation tools
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y llvm spirv-tools spirv-cross mesa-vulkan-drivers vulkan-tools vulkan-validationlayers libvulkan1
+          command -v spirv-val
+          command -v llvm-as
+          command -v spirv-cross
+      - name: Apply exact graphics patch series
+        run: |
+          cd "$RUNNER_TEMP/idroid-src"
+          scripts/gpu-sources.sh metal2vulkan
+      - name: Compare original iDroid GPU patches with candidate, no suppressed failures
+        shell: bash
+        run: |
+          cd "$RUNNER_TEMP/idroid-src/work/src/metal2vulkan"
+          candidate=$(git rev-parse HEAD)
+          baseline=$(git rev-parse refs/idroid/base~0)
+          base36=$(git rev-list --reverse refs/idroid/base..HEAD | sed -n '36p')
+          test -n "$base36"
+          mkdir -p "$RUNNER_TEMP/shader-reports"
+          export CARGO_TERM_COLOR=never
+          for revision in "$base36" "$candidate"; do
+            git checkout --detach "$revision"
+            label=baseline
+            if [ "$revision" = "$candidate" ]; then label=candidate; fi
+            for pkg in metal2vulkan-runtime metal2vulkan; do
+              set +e
+              cargo test --release -p "$pkg" --lib > "$RUNNER_TEMP/shader-reports/$label-$pkg.log" 2>&1
+              code=$?
+              set -e
+              echo "$code" > "$RUNNER_TEMP/shader-reports/$label-$pkg.exit"
+              tail -n 8 "$RUNNER_TEMP/shader-reports/$label-$pkg.log"
+            done
+          done
+          git checkout --detach "$candidate"
+          python3 "$GITHUB_WORKSPACE/graphics-lab/compare-tests.py" "$RUNNER_TEMP/shader-reports"
+      - name: Real software Vulkan validation
+        if: ${{ !cancelled() }}
+        run: |
+          cd "$RUNNER_TEMP/idroid-src/work/src/metal2vulkan"
+          vulkaninfo --summary
+          RUSTFLAGS='--cfg m2v_cpu_icd' cargo test --release -p metal2vulkan-runtime --lib tests::floor::every_device_the_loader_lists_is_above_the_floor -- --nocapture
+      - uses: actions/upload-artifact@v4
+        if: ${{ always() }}
+        with:
+          name: shader-reports
+          path: ${{ runner.temp }}/shader-reports/
+          if-no-files-found: warn
