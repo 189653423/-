@@ -1,0 +1,39 @@
+name: Shader fixture regression repair (no APK)
+on:
+  push:
+    branches: [stability-graphics]
+    paths: ['graphics-lab/repair-fixtures.py', '.github/workflows/shader-fixtures.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  fixtures:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - run: bash staging/materialize.sh "$RUNNER_TEMP/idroid-src"
+      - name: Install shader tooling
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y llvm spirv-tools spirv-cross
+      - name: Materialize original patched translator
+        run: |
+          cd "$RUNNER_TEMP/idroid-src"
+          scripts/gpu-sources.sh metal2vulkan
+      - name: Correct fixture bindings, never the runtime or expected pixels
+        run: |
+          cd "$RUNNER_TEMP/idroid-src/work/src/metal2vulkan"
+          python3 "$GITHUB_WORKSPACE/graphics-lab/repair-fixtures.py" .
+          git diff --stat
+          git diff --check
+          git diff --name-only | grep -v '^crates/metal2vulkan/src/tests/' && exit 1 || true
+      - name: Execute previously failing suites and preserve nil-descriptor checks
+        run: |
+          cd "$RUNNER_TEMP/idroid-src/work/src/metal2vulkan"
+          result=0
+          for filter in engine_texture_oob engine_half_moves engine_metal_readings engine_sampler_tail engine_sampler engine_extended_range::blended_pipelines occupancy_guards_nil_unowned_and_freed_slots_without_null_descriptor; do
+            echo "=== $filter ==="
+            cargo test --release -p metal2vulkan --lib "$filter" -- --test-threads=2 || result=1
+          done
+          exit "$result"
