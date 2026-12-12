@@ -11,11 +11,9 @@ cat "$repo"/source-chunks/source-* > "$archive"
 tar -xzf "$archive" -C "$target"
 test -f "$target/app/AndroidManifest.xml"
 test -f "$target/kernel/shm.cpp"
-for patch in "$repo"/staging/0*.patch; do
-    echo "Checking $patch"
-    (cd "$target"; git apply --check "$patch"; git apply "$patch")
-done
-mkdir -p "$target/experiments"
-cp "$repo/perf-lab/cache-vulkan-image-queries.py" "$target/experiments/cache-vulkan-image-queries.py"
+patch="$repo/staging/phase1.patch"
+test "$(git hash-object "$patch")" = 736b2f71bd99bc8f025367d4996485ca6786646d
+(cd "$target"; git apply --check --whitespace=nowarn "$patch"; git apply --whitespace=nowarn "$patch")
 chmod +x "$target"/scripts/*.sh
-echo "Prepared staged iDroid source (no APK build)"
+test -f "$target/gpu/patches/metal2vulkan/0037-Cache-Vulkan-image-format-capability-queries.patch"
+echo "Prepared phase 1 source (no APK build)"
