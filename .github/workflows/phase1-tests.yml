@@ -1,0 +1,60 @@
+name: Phase 1 regression tests (no APK)
+on:
+  push:
+    branches: [stability-prebuild]
+    paths:
+      - staging/phase1.patch
+      - staging/materialize.sh
+      - .github/workflows/phase1-tests.yml
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: phase1-tests-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  host:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Restore source and check exact patch
+        run: bash staging/materialize.sh "$RUNNER_TEMP/idroid"
+      - name: Portable native and Java tests
+        run: bash "$RUNNER_TEMP/idroid/scripts/test-stability-host.sh"
+  vulkan:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Restore source
+        run: bash staging/materialize.sh "$RUNNER_TEMP/idroid"
+      - name: Apply the full pinned Metal-to-Vulkan patch series
+        run: |
+          cd "$RUNNER_TEMP/idroid"
+          scripts/gpu-sources.sh metal2vulkan
+          git -C work/src/metal2vulkan log -1 --oneline
+          test "$(git -C work/src/metal2vulkan rev-list --count refs/idroid/base..HEAD)" = 37
+      - name: Full runtime unit tests including image format query cache
+        run: |
+          cd "$RUNNER_TEMP/idroid/work/src/metal2vulkan"
+          cargo test -p metal2vulkan-runtime --lib
+  firmware-prep:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - name: Restore source
+        run: bash staging/materialize.sh "$RUNNER_TEMP/idroid"
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26.0'
+          cache: false
+      - name: Firmware preparation unit tests
+        run: |
+          cd "$RUNNER_TEMP/idroid/tools/fwprep"
+          go test ./...
