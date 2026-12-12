@@ -158,6 +158,8 @@ jobs:
           fi
 
       - name: APK
+        env:
+          VERSION_NAME: stability-local
         run: |
           set -o pipefail
           scripts/build-apk.sh | tee build/apk.log
