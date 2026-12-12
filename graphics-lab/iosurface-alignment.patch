@@ -354,7 +354,8 @@ diff --git a/scripts/test-host.sh b/scripts/test-host.sh
 +adb shell /data/local/tmp/idroid/iosurfacetest
  adb shell /data/local/tmp/idroid/locktest
 diff --git a/tests/host/iosurfacetest.cpp b/tests/host/iosurfacetest.cpp
---- a/tests/host/iosurfacetest.cpp
+new file mode 100644
+--- /dev/null
 +++ b/tests/host/iosurfacetest.cpp
 @@ -0,0 +1,314 @@
 +// SPDX-License-Identifier: GPL-3.0-or-later
