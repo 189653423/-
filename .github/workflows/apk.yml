@@ -79,7 +79,7 @@ jobs:
             ~/.cargo/git
             work/src/reims-vgpu
             work/src/metal2vulkan
-          key: gpu2-${{ hashFiles('gpu/sources.lock', 'gpu/patches/**', 'experiments/cache-vulkan-image-queries.py') }}
+          key: gpu2-${{ hashFiles('gpu/sources.lock', 'gpu/patches/**') }}
           restore-keys: gpu2-
 
       # Turnip and what loads it (scripts/build-gpu.sh driver), built from the pinned Mesa and
@@ -142,13 +142,7 @@ jobs:
       - name: GPU library, Metal bundle, host
         env:
           BUNDLE: ${{ steps.bundle.outputs.cache-hit != 'true' && 'bundle' || '' }}
-        run: |
-          file=work/src/metal2vulkan/crates/metal2vulkan-runtime/src/device.rs
-          backup=$(mktemp)
-          cp -p "$file" "$backup"
-          trap 'cp -p "$backup" "$file"; rm -f "$backup"' EXIT
-          python3 experiments/cache-vulkan-image-queries.py work/src/metal2vulkan
-          JOBS=$(sysctl -n hw.ncpu) scripts/build-gpu.sh lib $BUNDLE host
+        run: JOBS=$(sysctl -n hw.ncpu) scripts/build-gpu.sh lib $BUNDLE host
       - name: Turnip and libadrenotools (gpu-host --driver)
         if: steps.driver.outputs.cache-hit != 'true'
         run: |
@@ -171,7 +165,7 @@ jobs:
 
       - name: APK
         env:
-          VERSION_NAME: stability-prebuild
+          VERSION_NAME: stability-phase1
         run: |
           set -o pipefail
           scripts/build-apk.sh | tee build/apk.log
