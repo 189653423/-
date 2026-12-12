@@ -27,6 +27,9 @@ qualcomm_patch="$repo/graphics-lab/0038-Own-inputs-use-two-subpasses-for-single-
 test "$(git hash-object "$qualcomm_patch")" = 8941c5bd1a4ccefcb5555abf304677d8d7d4f03e
 cp "$qualcomm_patch" "$target/gpu/patches/metal2vulkan/0038-Own-inputs-use-two-subpasses-for-single-colour-passe.patch"
 python3 "$repo/graphics-lab/surface-sync.py" "$target"
+cp "$repo/graphics-lab/runtime-boundary.py" "$target/gpu/runtime-boundary.py"
+mv "$target/scripts/gpu-sources.sh" "$target/scripts/gpu-sources-pinned.sh"
+cp "$repo/graphics-lab/gpu-sources-overlay.sh" "$target/scripts/gpu-sources.sh"
 chmod +x "$target"/scripts/*.sh
 test -f "$target/gpu/patches/metal2vulkan/0037-Cache-Vulkan-image-format-capability-queries.patch"
 echo "Prepared phase 1 source (no APK build)"
