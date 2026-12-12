@@ -1,0 +1,48 @@
+name: Camera endpoints compile check (no APK)
+on:
+  push:
+    branches: [stability-prebuild]
+    paths: ['staging/**', '.github/workflows/camera-compile-check.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  android-camera:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - run: bash staging/materialize.sh "$RUNNER_TEMP/idroid-src"
+      - name: Check Android camera source against SDK
+        run: |
+          cd "$RUNNER_TEMP/idroid-src"
+          jar="$ANDROID_HOME/platforms/android-36/android.jar"
+          if [ ! -f "$jar" ]; then
+            "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-36"
+          fi
+          mkdir -p "$RUNNER_TEMP/camera-classes"
+          javac --release 8 -cp "$jar" -d "$RUNNER_TEMP/camera-classes" app/src/dev/idroid/panel/Camera{Link,Clock}.java
+      - name: Check kernel camera bridge against ARM64 NDK
+        run: |
+          cd "$RUNNER_TEMP/idroid-src"
+          ndk="$ANDROID_HOME/ndk/29.0.14206865"
+          if [ ! -d "$ndk" ]; then
+            "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;29.0.14206865"
+          fi
+          "$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android33-clang++" -std=c++20 -fno-exceptions -fno-rtti -fno-stack-protector -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=0 -Ikernel -fsyntax-only kernel/bsd.cpp
+  guest-camera:
+    runs-on: xcode-27
+    timeout-minutes: 15
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@v4
+      - run: bash staging/materialize.sh "$RUNNER_TEMP/idroid-src"
+      - name: Compile guest camera provider only
+        run: |
+          cd "$RUNNER_TEMP/idroid-src"
+          scripts/build-camera.sh
+          test -s build/camera/ISP.mediacapture
+      - name: Check public ARKit diagnostic
+        run: |
+          xcrun --sdk iphoneos clang -arch arm64 -miphoneos-version-min=16.0 -fobjc-arc -fsyntax-only diagnostics/measure/arprobe.m
