@@ -18,6 +18,7 @@ camera_patch="$repo/staging/camera-clock-v2.patch"
 test "$(git hash-object "$camera_patch")" = ef50a20ad9187b2b39d8709432ddbe4d3b527469
 (cd "$target"; git apply --check --whitespace=nowarn "$camera_patch"; git apply --whitespace=nowarn "$camera_patch")
 python3 "$repo/cpu-lab/apply.py" "$target"
+python3 "$repo/ram-lab/apply.py" "$target"
 chmod +x "$target"/scripts/*.sh
 test -f "$target/gpu/patches/metal2vulkan/0037-Cache-Vulkan-image-format-capability-queries.patch"
 echo "Prepared phase 1 source (no APK build)"

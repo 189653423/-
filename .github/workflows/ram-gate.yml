@@ -1,0 +1,70 @@
+name: RAM regression gate (no APK)
+on:
+  push:
+    branches: [stability-ram]
+    paths: ['ram-lab/**', 'cpu-lab/**', 'staging/**', '.github/workflows/ram-gate.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  native:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - run: bash staging/materialize.sh "$RUNNER_TEMP/idroid-src"
+      - name: CPU contention and real VM tests
+        run: |
+          cd "$RUNNER_TEMP/idroid-src"
+          c++ -std=c++20 -O2 -Wall -Wextra -Werror -pthread tests/host/cpu_wait_test.cpp -o /tmp/cpu_wait
+          timeout 30 /tmp/cpu_wait
+          c++ -std=c++20 -O2 -Wall -Wextra -Werror -pthread -ffunction-sections -fdata-sections -Wl,--gc-sections tests/host/cpu_vm_test.cpp kernel/vm.cpp -o /tmp/cpu_vm
+          timeout 30 /tmp/cpu_vm
+      - name: Reclaim physical pages and test variable-size large allocation reuse
+        run: |
+          cd "$RUNNER_TEMP/idroid-src"
+          c++ -std=c++20 -O2 -Wall -Wextra -Werror -pthread tests/host/ram_reclaim_test.cpp kernel/shm.cpp -o /tmp/ram-reclaim
+          timeout 90 /tmp/ram-reclaim
+          mkdir -p /tmp/ram-java
+          javac --release 8 -d /tmp/ram-java app/src/dev/idroid/panel/MemorySample.java tests/host/MemorySampleTest.java
+          java -cp /tmp/ram-java dev.idroid.panel.MemorySampleTest
+      - name: Previous portable regressions
+        run: bash "$RUNNER_TEMP/idroid-src/scripts/test-stability-host.sh"
+  android-native:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - run: bash staging/materialize.sh "$RUNNER_TEMP/idroid-src"
+      - name: Compile real kernel (no Android APK)
+        run: |
+          cd "$RUNNER_TEMP/idroid-src"
+          export ANDROID_NDK="$ANDROID_HOME/ndk/29.0.14206865"
+          if [ ! -d "$ANDROID_NDK" ]; then "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;29.0.14206865"; fi
+          scripts/build.sh
+          scripts/test-host.sh build
+          mkdir -p "$RUNNER_TEMP/arm-tests"
+          cp build/host/*test "$RUNNER_TEMP/arm-tests/"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ram-arm64-native-tests
+          path: ${{ runner.temp }}/arm-tests
+          if-no-files-found: error
+  android-native-tests:
+    needs: android-native
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 20
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: ram-arm64-native-tests
+          path: arm-tests
+      - name: Test actual ARM64 kernel routines
+        run: |
+          uname -m
+          chmod +x arm-tests/*
+          for exe in arm-tests/*; do echo "=== $exe ==="; timeout 90 "$exe"; done
