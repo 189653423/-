@@ -20,6 +20,19 @@ inline bool copy_refused(FrameState& s) {
   s = FrameState::refused;
   return true;
 }
+// Answers may arrive after a newer present has already been answered.
+// A stale result must not poison the current refusal cache.
+struct PresentRefusal {
+  uint64_t answered = 0;
+  uint32_t surface = 0;
+  void answer(uint64_t seq, uint32_t id, bool accepted) {
+    if (seq <= answered) return;
+    answered = seq;
+    surface = accepted ? 0 : id;
+  }
+  bool refused(uint32_t id) const { return id != 0 && id == surface; }
+};
+
 // Queue completion watermarks are monotonic: only the highest outstanding
 // sequence per queue is needed. A snapshot must never retire a newer write.
 using SurfaceWrites = std::vector<std::pair<uint64_t,uint64_t>>;

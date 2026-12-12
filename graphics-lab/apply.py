@@ -99,3 +99,15 @@ replace('}  // namespace\n\nint main()', '''void test_recover_failed_report() {
 int main()''')
 replace('  test_recreate_without_set_threads();','  test_recreate_without_set_threads();\n  test_recover_failed_report();')
 p.write_text(s)
+
+
+# A late control-ring reply may not invalidate a newer accepted present.
+p=src/'gpu/host/gpu-host.cpp'; s=p.read_text()
+replace('if (surface == refused_surface_) return kIOReturnUnsupported;', 'if (refused_surface_.refused(surface)) return kIOReturnUnsupported;')
+replace('''    if (status == RGFX_STATUS_OK) {
+      refused_surface_ = 0;
+    } else {''','''    refused_surface_.answer(seqno, it->second, status == RGFX_STATUS_OK);
+    if (status != RGFX_STATUS_OK) {''')
+replace('      refused_surface_ = it->second;\n','')
+replace('  uint32_t refused_surface_ = 0;', '  idroid_graphics::PresentRefusal refused_surface_;')
+p.write_text(s)

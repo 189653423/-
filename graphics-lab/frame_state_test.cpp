@@ -27,6 +27,22 @@ int main() {
   }
   reply.join();
   puts("PASS present refusal wakes the waiting frame; copy/refusal terminal states never overwrite each other");
+  PresentRefusal refusal;
+  refusal.answer(20, 7, false); assert(refusal.refused(7));
+  refusal.answer(10, 7, true); assert(refusal.refused(7));
+  refusal.answer(30, 7, true); assert(!refusal.refused(7));
+  refusal.answer(25, 7, false); assert(!refusal.refused(7));
+  refusal.answer(40, 8, false); assert(refusal.refused(8));
+  refusal.answer(40, 8, true); assert(refusal.refused(8));
+  refusal.answer(50, 0, true); assert(!refusal.refused(8) && !refusal.refused(0));
+  // Random arrival order: the largest sequence always determines the cache.
+  std::mt19937 order_rng(6789);
+  std::vector<uint64_t> order(10000);
+  for (size_t i=0;i<order.size();++i) order[i]=i+100;
+  std::shuffle(order.begin(),order.end(),order_rng);
+  uint64_t max_answer=0;
+  for(auto seq:order){refusal.answer(seq,uint32_t(seq%13+1),seq%2==0);max_answer=std::max(max_answer,seq);assert(refusal.answered==max_answer);assert(refusal.surface==(max_answer%2?max_answer%13+1:0));}
+  puts("PASS 10000 shuffled present answers cannot poison the latest refusal state");
   SurfaceWrites writes;
   for (uint64_t i=1;i<=100000;++i) note_write(writes,10,i);
   assert(writes.size()==1 && writes[0].second==100000);
