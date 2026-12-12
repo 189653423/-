@@ -524,7 +524,7 @@ new file mode 100644
 index 0000000..79bb506
 --- /dev/null
 +++ b/experiments/cache-vulkan-image-queries.py
-@@ -0,0 +1,213 @@
+@@ -0,0 +1,214 @@
 +#!/usr/bin/env python3
 +# SPDX-License-Identifier: GPL-3.0-or-later
 +"""Experimental Metal2Vulkan device capability cache. Run on a prepared upstream tree.
@@ -946,7 +946,7 @@ index 0000000..013c617
 +}
 diff --git a/gpu/patches/metal2vulkan/0037-Cache-Vulkan-image-format-capability-queries.patch b/gpu/patches/metal2vulkan/0037-Cache-Vulkan-image-format-capability-queries.patch
 new file mode 100644
-index 0000000..850a293
+index 0000000..aec5d93
 --- /dev/null
 +++ b/gpu/patches/metal2vulkan/0037-Cache-Vulkan-image-format-capability-queries.patch
 @@ -0,0 +1,213 @@
@@ -960,6 +960,7 @@ index 0000000..850a293
 + 1 file changed, 167 insertions(+), 7 deletions(-)
 +
 +diff --git a/crates/metal2vulkan-runtime/src/device.rs b/crates/metal2vulkan-runtime/src/device.rs
++index 283413eea289e8967ae24e2a23bdd94c8109bde6..2a55026d81a88b6d08e27fd36d8e6e93f4ab358e 100644
 +--- a/crates/metal2vulkan-runtime/src/device.rs
 ++++ b/crates/metal2vulkan-runtime/src/device.rs
 +@@ -247,6 +247,7 @@
