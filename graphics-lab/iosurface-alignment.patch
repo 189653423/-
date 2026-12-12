@@ -1,0 +1,673 @@
+diff --git a/kernel/gpu.cpp b/kernel/gpu.cpp
+--- a/kernel/gpu.cpp
++++ b/kernel/gpu.cpp
+@@ -97,6 +97,30 @@ int g_nkept = 0;
+ Record g_record;
+ std::vector<uint8_t> g_info;  // the device info, then the video caps
+ 
++// IOSurface's own alignment of the bytes per row it works out, and the most a host may ask
++// for: a page (reims-vgpu's guest/kext/src/RgfxSurfaceRows.hpp).
++constexpr uint32_t kSurfaceRowsLeast = 64;
++constexpr uint32_t kSurfaceRowsMost = 4096;
++// RgfxDeviceInfo (reims_graphics_wire.h, device info version 3): its `version` word at 0, and its
++// `linear_row_alignment` word at 0x454, which the host writes where it offers the surfaces'
++// pages to every guest, else 0.
++constexpr uint32_t kDeviceInfoVersion = 3;
++constexpr size_t kDeviceInfoRowAlignmentAt = 0x454;
++// From the device info, at adopt (before the first fork).
++uint32_t g_surface_rows = kSurfaceRowsLeast;
++
++// The alignment the device info asks IOSurface for, as the guest kext reads it.
++uint32_t row_alignment_of(const std::vector<uint8_t>& info, uint32_t info_size) {
++  uint32_t version = 0, host = 0;
++  if (info_size < kDeviceInfoRowAlignmentAt + sizeof host || info.size() < info_size) return kSurfaceRowsLeast;
++  memcpy(&version, info.data(), sizeof version);
++  memcpy(&host, info.data() + kDeviceInfoRowAlignmentAt, sizeof host);
++  const bool power = host != 0 && (host & (host - 1)) == 0;
++  if (version != kDeviceInfoVersion || !power || host <= kSurfaceRowsLeast || host > kSurfaceRowsMost)
++    return kSurfaceRowsLeast;
++  return host;
++}
++
+ // ---- contexts ------------------------------------------------------------------------------------
+ 
+ // Who holds each context, by host pid (0: free), in the arena: a number and a range of
+@@ -148,6 +172,10 @@ bool adopt(const char* from, const std::vector<uint8_t>& bytes) {
+   g_record = r;
+   g_info.assign(bytes.begin() + sizeof r, bytes.end());
+   g_present = true;
++  g_surface_rows = row_alignment_of(g_info, r.device_info_size);
++  if (g_surface_rows > kSurfaceRowsLeast)
++    logf("ikernel: IOSurface aligns the bytes per row and plane offsets it works out to %u, as the "
++         "GPU's host takes linear images in place", g_surface_rows);
+   return true;
+ }
+ 
+@@ -471,6 +499,8 @@ bool use_host(const char* socket_path) {
+ 
+ bool present() { return g_present; }
+ 
++uint32_t surface_row_alignment() { return g_surface_rows; }
++
+ void keep_from(const char* program) {
+   if (g_nkept < kMaxKept) snprintf(g_kept[g_nkept++], sizeof g_kept[0], "%s", program);
+ }
+diff --git a/kernel/gpu.h b/kernel/gpu.h
+--- a/kernel/gpu.h
++++ b/kernel/gpu.h
+@@ -104,5 +104,11 @@ void surface_lock(uint32_t id, bool read_only);
+ // Surface `id` is gone from every process. False where the host still uses its pages, which
+ // then are no other surface's.
+ bool surface_gone(uint32_t id);
++// The bytes IOSurface aligns the bytes per row and the plane offsets it works out to, so that the
++// host's GPU can lie a linear image over a surface's pages in place (kernel/iosurface.cpp). It is
++// the device info's linear_row_alignment, read as reims-vgpu's guest kext reads it: a power of two
++// past 64 and at most a page, else IOSurface's own 64. It is 64 without a device. Set before the
++// first fork, and so the same in every process.
++uint32_t surface_row_alignment();
+ 
+ }  // namespace idroid::gpu
+diff --git a/kernel/iosurface.cpp b/kernel/iosurface.cpp
+--- a/kernel/iosurface.cpp
++++ b/kernel/iosurface.cpp
+@@ -119,70 +119,38 @@ bool local(uint32_t id, Local* out) {
+ 
+ uint64_t align(uint64_t v, uint64_t a) { return (v + a - 1) / a * a; }
+ 
+-// IOSurface reports dimensions in pixels, even when one element stores a tile.
++// IOSurface's own alignment of the rows and plane offsets it works out.
++constexpr uint64_t kRowAlign = 64;
++
++// IOSurface reports dimensions in pixels, even when one element stores a tile. A stride left out
++// is the row's bytes rounded up to `row_align`. `bytes_known`: the element's bytes are the
++// creator's or its format's, not a guess. `extent` is what full rows of the stride take, which a
++// size the creator gave may stop short of.
+ bool layout_rows(uint64_t width, uint64_t height, uint64_t ew, uint64_t eh, uint64_t bytes,
+-                 uint64_t& stride, uint64_t& size) {
++                 uint64_t row_align, bool bytes_known, uint64_t& stride, uint64_t& size,
++                 uint64_t& extent) {
+   const uint64_t columns = width / ew + (width % ew != 0);
+   const uint64_t rows = height / eh + (height % eh != 0);
++  uint64_t row_bytes;
++  if (__builtin_mul_overflow(columns, bytes, &row_bytes)) return false;
+   if (!stride) {
+-    uint64_t row_bytes;
+-    if (__builtin_mul_overflow(columns, bytes, &row_bytes) || row_bytes > UINT64_MAX - 63) return false;
+-    stride = align(row_bytes, 64);
++    if (row_bytes > UINT64_MAX - (row_align - 1)) return false;
++    stride = align(row_bytes, row_align);
++  } else if (!bytes_known) {
++    // A row's elements of a guessed size say nothing of the creator's stride: hold it to full rows.
++    row_bytes = stride;
++  } else if (rows && stride < row_bytes) {
++    return false;
+   }
+-  uint64_t extent;
+   if (__builtin_mul_overflow(rows, stride, &extent)) return false;
+-  if (!size) size = extent;
+-  return extent <= size;
+-}
+-
+-// Fills in what the creator left out, the way IOSurface derives it.
+-bool layout(Props& p) {
+-  if (!p.pixel_format && !p.bytes_per_element && !p.plane_count && !p.alloc_size) p.pixel_format = 0x42475241;  // BGRA
+-  if (!p.element_width) p.element_width = 1;
+-  if (!p.element_height) p.element_height = 1;
+-  bool biplanar = p.pixel_format == 0x34323076 || p.pixel_format == 0x34323066 ||  // 420v 420f
+-                  p.pixel_format == 0x78343230 || p.pixel_format == 0x78663230;    // x420 xf20
+-  if (biplanar && !p.plane_count) {
+-    bool ten = (p.pixel_format >> 24) == 'x';
+-    p.plane_count = 2;
+-    p.planes[0] = {p.width, p.height, 0, 0, 0, static_cast<uint16_t>(ten ? 2 : 1), 1, 1};
+-    p.planes[1] = {(p.width + 1) / 2, (p.height + 1) / 2, 0, 0, 0, static_cast<uint16_t>(ten ? 4 : 2), 1, 1};
+-  }
+-  if (p.plane_count > 4) return false;
+-  if (p.plane_count) {
+-    uint64_t at = 0;
+-    for (uint32_t i = 0; i < p.plane_count; ++i) {
+-      Plane& pl = p.planes[i];
+-      if (!pl.element_width) pl.element_width = 1;
+-      if (!pl.element_height) pl.element_height = 1;
+-      if (!pl.bytes_per_element) pl.bytes_per_element = 1;
+-      if (!layout_rows(pl.width, pl.height, pl.element_width, pl.element_height, pl.bytes_per_element,
+-                       pl.bytes_per_row, pl.size)) return false;
+-      if (!pl.offset && i) pl.offset = align(at, 64);
+-      if (pl.offset > (1ull << 31) || pl.size > (1ull << 31) - pl.offset) return false;
+-      at = std::max(at, pl.offset + pl.size);
+-    }
+-    if (!p.alloc_size) p.alloc_size = at;
+-    if (p.alloc_size < at) return false;
+-    if (!p.bytes_per_row) p.bytes_per_row = p.planes[0].bytes_per_row;
+-    if (!p.bytes_per_element) p.bytes_per_element = p.planes[0].bytes_per_element;
+-  } else {
+-    if (!p.bytes_per_element) {
+-      switch (p.pixel_format) {
+-        case 0x4c303038: case 0x41303038: p.bytes_per_element = 1; break;  // L008 A008
+-        case 0x4c303068: case 0x4c303136: case 0x32433038: p.bytes_per_element = 2; break;  // L00h L016 2C08
+-        case 0x32433066: case 0x52476841: p.bytes_per_element = 8; break;  // 2C0f RGhA
+-        case 0x52476641: p.bytes_per_element = 16; break;  // RGfA
+-        default: p.bytes_per_element = 4;
+-      }
+-    }
+-    if (!layout_rows(p.width, p.height, p.element_width, p.element_height, p.bytes_per_element,
+-                     p.bytes_per_row, p.alloc_size)) return false;
++  if (!size) {
++    size = extent;
++    return true;
+   }
+-  if (!p.alloc_size) p.alloc_size = vm::kPage;
+-  if (p.alloc_size > (1ull << 31)) return false;
+-  p.alloc_size = vm::round_up(p.alloc_size);
+-  return true;
++  // A caller may size the buffer to the last row's elements without trailing stride padding
++  // (e.g. (rows - 1) * stride + row_bytes, or row_bytes for a single row).
++  const uint64_t min_extent = rows ? (rows - 1) * stride + row_bytes : 0;
++  return min_extent <= size;
+ }
+ 
+ // Maps surface id here (or adds a reference to its mapping): its own file, or with `in_ram`
+@@ -336,6 +304,101 @@ int32_t lookup(uint32_t id, std::vector<uint8_t>& out) {
+ 
+ }  // namespace
+ 
++namespace {
++
++// layout() with the strides and plane offsets it derives aligned to `row_align`.
++bool layout_at(Props& p, uint64_t row_align) {
++  if (!p.pixel_format && !p.bytes_per_element && !p.plane_count && !p.alloc_size) p.pixel_format = 0x42475241;  // BGRA
++  if (!p.element_width) p.element_width = 1;
++  if (!p.element_height) p.element_height = 1;
++  bool biplanar = p.pixel_format == 0x34323076 || p.pixel_format == 0x34323066 ||  // 420v 420f
++                  p.pixel_format == 0x78343230 || p.pixel_format == 0x78663230;    // x420 xf20
++  if (biplanar && !p.plane_count) {
++    bool ten = (p.pixel_format >> 24) == 'x';
++    p.plane_count = 2;
++    p.planes[0] = {p.width, p.height, 0, 0, 0, static_cast<uint16_t>(ten ? 2 : 1), 1, 1};
++    p.planes[1] = {(p.width + 1) / 2, (p.height + 1) / 2, 0, 0, 0, static_cast<uint16_t>(ten ? 4 : 2), 1, 1};
++  }
++  if (p.plane_count > 4) return false;
++  // The bytes full rows of every plane take: the GPU's copy of a surface (the Metal bundle's
++  // upload and write-back) moves each plane's rows at their stride, the last one's padding too.
++  uint64_t backed = 0;
++  if (p.plane_count) {
++    uint64_t at = 0;
++    for (uint32_t i = 0; i < p.plane_count; ++i) {
++      Plane& pl = p.planes[i];
++      if (!pl.element_width) pl.element_width = 1;
++      if (!pl.element_height) pl.element_height = 1;
++      const bool bytes_known = pl.bytes_per_element != 0;
++      if (!pl.bytes_per_element) pl.bytes_per_element = 1;
++      uint64_t extent;
++      if (!layout_rows(pl.width, pl.height, pl.element_width, pl.element_height, pl.bytes_per_element,
++                       row_align, bytes_known, pl.bytes_per_row, pl.size, extent)) return false;
++      if (!pl.offset && i) pl.offset = align(at, row_align);
++      if (pl.offset > (1ull << 31) || pl.size > (1ull << 31) - pl.offset) return false;
++      if (extent > (1ull << 31) - pl.offset) return false;
++      at = std::max(at, pl.offset + pl.size);
++      backed = std::max(backed, pl.offset + extent);
++    }
++    if (!p.alloc_size) p.alloc_size = at;
++    if (p.alloc_size < at) return false;
++    if (!p.bytes_per_row) p.bytes_per_row = p.planes[0].bytes_per_row;
++    if (!p.bytes_per_element) p.bytes_per_element = p.planes[0].bytes_per_element;
++  } else {
++    bool bytes_known = true;
++    if (!p.bytes_per_element) {
++      switch (p.pixel_format) {
++        case 0x4c303038: case 0x41303038: p.bytes_per_element = 1; break;  // L008 A008
++        case 0x4c303068: case 0x4c303136: case 0x32433038: p.bytes_per_element = 2; break;  // L00h L016 2C08
++        case 0x32433066: case 0x52476841: p.bytes_per_element = 8; break;  // 2C0f RGhA
++        case 0x52476641: p.bytes_per_element = 16; break;  // RGfA
++        case 0x42475241: case 0x52474241: p.bytes_per_element = 4; break;  // BGRA RGBA
++        default: p.bytes_per_element = 4; bytes_known = false;
++      }
++    }
++    if (!layout_rows(p.width, p.height, p.element_width, p.element_height, p.bytes_per_element,
++                     row_align, bytes_known, p.bytes_per_row, p.alloc_size, backed)) return false;
++  }
++  // A size the creator gave that stops short of the last row's padding is backed to the end of
++  // that padding, so that no copy of whole rows passes the surface's memory.
++  if (p.alloc_size && p.alloc_size < backed) p.alloc_size = backed;
++  if (!p.alloc_size) p.alloc_size = vm::kPage;
++  if (p.alloc_size > (1ull << 31)) return false;
++  p.alloc_size = vm::round_up(p.alloc_size);
++  return true;
++}
++
++// Whether two of the planes laid out share bytes.
++bool planes_overlap(const Props& p) {
++  for (uint32_t i = 0; i < p.plane_count; ++i)
++    for (uint32_t j = i + 1; j < p.plane_count; ++j) {
++      const Plane& a = p.planes[i];
++      const Plane& b = p.planes[j];
++      if (a.size && b.size && a.offset < b.offset + b.size && b.offset < a.offset + a.size) return true;
++    }
++  return false;
++}
++
++}  // namespace
++
++// Fills in what the creator left out, the way IOSurface derives it. Where the GPU's host takes
++// linear images in place only at rows wider than IOSurface's 64 bytes (gpu::surface_row_alignment),
++// the strides and plane offsets left out are aligned to that, so that the GPU can work on the
++// surface's own pages. A layout the wider rows no longer fit (a size the creator gave, or a plane
++// at an offset it gave) is laid out at 64 bytes, as it was without a host: the GPU then works on a
++// copy of the surface, and no surface that a 64-byte layout takes is refused.
++bool layout(Props& p) {
++  const uint64_t host = gpu::surface_row_alignment();
++  if (host > kRowAlign) {
++    Props wide = p;
++    if (layout_at(wide, host) && !planes_overlap(wide)) {
++      p = wide;
++      return true;
++    }
++  }
++  return layout_at(p, kRowAlign);
++}
++
+ void port_gone(uint32_t id) { drop_global(id); }
+ 
+ void init() {
+@@ -376,9 +439,10 @@ void create_failed(const char* why, const Props& p, int32_t ret, bool fallback =
+                  static_cast<char>(p.pixel_format >> 8), static_cast<char>(p.pixel_format), 0};
+   for (char& c : fmt)
+     if (c && (c < 0x20 || c > 0x7e)) c = '?';
+-  logf("ikernel: %s: IOSurface create refused (%s): %llux%llu fmt %#x '%s' planes %u size %#llx: %#x%s",
++  logf("ikernel: %s: IOSurface create refused (%s): %llux%llu fmt %#x '%s' planes %u bpr %llu bpe %u size %#llx: %#x%s",
+        base ? base + 1 : g_exe_path, why, (unsigned long long)p.width, (unsigned long long)p.height,
+-       p.pixel_format, fmt, p.plane_count, (unsigned long long)p.alloc_size, static_cast<uint32_t>(ret),
++       p.pixel_format, fmt, p.plane_count, (unsigned long long)p.bytes_per_row, p.bytes_per_element,
++       (unsigned long long)p.alloc_size, static_cast<uint32_t>(ret),
+        n == limit ? " (no more of these from this process)" : "");
+ }
+ 
+@@ -442,7 +506,11 @@ int32_t method(uint32_t selector, const std::vector<uint64_t>& in, const std::st
+       return lookup(static_cast<uint32_t>(in[0]), struct_out);
+     case 13: {  // limits: offset/row alignment masks, max bytes per row, width, height; version 1 at 0x22
+       struct_out.assign(40, 0);
+-      uint32_t align_masks[2] = {63, 63};  // 64-byte alignment for plane offsets and row strides (matches layout())
++      // The alignment masks of plane offsets and row strides, as layout() works them out: 64 bytes,
++      // or the GPU host's linear images' alignment where it is more (gpu::surface_row_alignment),
++      // as reims-vgpu's guest kext updates IOSurfaceRoot's limits with it.
++      const uint32_t mask = gpu::surface_row_alignment() - 1;
++      uint32_t align_masks[2] = {mask, mask};
+       memcpy(struct_out.data(), align_masks, sizeof align_masks);
+       uint64_t v[3] = {16384ull * 16, 16384, 16384};
+       memcpy(struct_out.data() + 8, v, sizeof v);
+diff --git a/kernel/iosurface.h b/kernel/iosurface.h
+--- a/kernel/iosurface.h
++++ b/kernel/iosurface.h
+@@ -31,6 +31,9 @@ struct Props {
+   Plane planes[4];
+ };
+ 
++// Derives missing stride/size fields and checks that explicit strides and sizes hold every row's elements.
++bool layout(Props& p);
++
+ // Creates the shared table (first process, before any fork).
+ void init();
+ // Forgets this process's mappings (exec: the address space is gone).
+diff --git a/scripts/test-host.sh b/scripts/test-host.sh
+--- a/scripts/test-host.sh
++++ b/scripts/test-host.sh
+@@ -50,6 +50,8 @@ if [ -x "$CXX" ]; then
+     tests/host/signtest.cpp -o build/host/signtest
+   "$CXX" --target=aarch64-linux-android33 -std=gnu++20 -O2 -static -fno-exceptions -fno-rtti -pthread \
+     tests/host/framehinttest.cpp -ldl -o build/host/framehinttest
++  "$CXX" --target=aarch64-linux-android33 -std=gnu++20 -O2 -static -fno-exceptions -fno-rtti \
++    tests/host/iosurfacetest.cpp kernel/iosurface.cpp -o build/host/iosurfacetest
+ elif [ "$1" = build ] || [ "$TARGET" != local ]; then
+   echo "test-host.sh: no NDK ($NDK)" >&2
+   exit 1
+@@ -92,10 +94,14 @@ if [ "$TARGET" = local ] && [ ! -x build/host/framehinttest ]; then
+   "${CXX_HOST:-c++}" -std=gnu++20 -O2 -fno-exceptions -fno-rtti -pthread \
+     tests/host/framehinttest.cpp -o build/host/framehinttest
+ fi
++if [ "$TARGET" = local ] && [ ! -x build/host/iosurfacetest ]; then
++  "${CXX_HOST:-c++}" -std=gnu++20 -O2 -fno-exceptions -fno-rtti \
++    tests/host/iosurfacetest.cpp kernel/iosurface.cpp -o build/host/iosurfacetest
++fi
+ [ "$1" = build ] && exit 0
+ if [ "$TARGET" = local ]; then
+   . scripts/device.sh
+-  chmod 755 build/host/locktest build/host/pathtest build/host/fdtest build/host/waittest build/host/socktest build/host/stattest build/host/xattrtest build/host/torchtest build/host/machotest build/host/msgtest build/host/memobjtest build/host/iokittest build/host/signtest build/host/framehinttest
++  chmod 755 build/host/locktest build/host/pathtest build/host/fdtest build/host/waittest build/host/socktest build/host/stattest build/host/xattrtest build/host/torchtest build/host/machotest build/host/msgtest build/host/memobjtest build/host/iokittest build/host/signtest build/host/framehinttest build/host/iosurfacetest
+   build/host/machotest
+   build/host/pathtest
+   build/host/fdtest
+@@ -109,9 +115,10 @@ if [ "$TARGET" = local ]; then
+   build/host/iokittest
+   build/host/signtest
+   build/host/framehinttest
++  build/host/iosurfacetest
+   exec build/host/locktest
+ fi
+-adb push -q build/host/locktest build/host/pathtest build/host/fdtest build/host/waittest build/host/socktest build/host/stattest build/host/xattrtest build/host/torchtest build/host/machotest build/host/msgtest build/host/memobjtest build/host/iokittest build/host/signtest build/host/framehinttest /data/local/tmp/idroid/ >/dev/null
++adb push -q build/host/locktest build/host/pathtest build/host/fdtest build/host/waittest build/host/socktest build/host/stattest build/host/xattrtest build/host/torchtest build/host/machotest build/host/msgtest build/host/memobjtest build/host/iokittest build/host/signtest build/host/framehinttest build/host/iosurfacetest /data/local/tmp/idroid/ >/dev/null
+ adb shell /data/local/tmp/idroid/machotest
+ adb shell /data/local/tmp/idroid/pathtest
+ adb shell /data/local/tmp/idroid/fdtest
+@@ -125,4 +132,5 @@ adb shell /data/local/tmp/idroid/memobjtest
+ adb shell /data/local/tmp/idroid/iokittest
+ adb shell /data/local/tmp/idroid/signtest
+ adb shell /data/local/tmp/idroid/framehinttest
++adb shell /data/local/tmp/idroid/iosurfacetest
+ adb shell /data/local/tmp/idroid/locktest
+diff --git a/tests/host/iosurfacetest.cpp b/tests/host/iosurfacetest.cpp
+--- a/tests/host/iosurfacetest.cpp
++++ b/tests/host/iosurfacetest.cpp
+@@ -0,0 +1,314 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++
++// Host test of iosurface::layout (kernel/iosurface.cpp): callers (such as cameracaptured's
++// LUT/curve buffers) may size an IOSurface to the end of the last row's elements without
++// trailing stride padding ((rows - 1) * stride + row_bytes, or row_bytes for a 1-row surface),
++// while omitted sizes still derive full rows * stride and short strides/sizes are refused.
++//   scripts/test-host.sh
++#include <cstdarg>
++#include <cstdint>
++#include <cstdio>
++#include <cstdlib>
++#include <limits>
++
++#include "../../kernel/gpu.h"
++#include "../../kernel/iosurface.h"
++#include "../../kernel/ipc.h"
++#include "../../kernel/path.h"
++#include "../../kernel/shm.h"
++#include "../../kernel/vm.h"
++
++namespace idroid {
++char g_exe_path[1024] = "iosurfacetest";
++uint32_t g_log_mask = 0;
++void logf(const char* fmt, ...) {
++  va_list ap;
++  va_start(ap, fmt);
++  vfprintf(stderr, fmt, ap);
++  va_end(ap);
++  fputc(10, stderr);
++}
++[[noreturn]] void fatal(const char* fmt, ...) {
++  va_list ap;
++  va_start(ap, fmt);
++  vfprintf(stderr, fmt, ap);
++  va_end(ap);
++  fputc(10, stderr);
++  abort();
++}
++namespace path {
++const char* shm_dir() { return "/tmp"; }
++}  // namespace path
++namespace shm {
++void* alloc(size_t) { abort(); }
++void Lock::lock() {}
++void Lock::unlock() {}
++}  // namespace shm
++namespace vm {
++uint64_t allocate(uint64_t, uint64_t, uint64_t) { return 0; }
++void release(uint64_t, uint64_t) {}
++}  // namespace vm
++namespace ipc {
++mig::Kobj kobject_of(uint32_t, uint64_t*) { return mig::Kobj::kNone; }
++uint32_t kobject_port(mig::Kobj, uint64_t) { return 0; }
++}  // namespace ipc
++namespace gpu {
++// The GPU host's alignment of linear images' rows, as the device info gives it (64: none).
++uint32_t g_rows = 64;
++uint32_t surface_row_alignment() { return g_rows; }
++bool surface_ram(int*, uint64_t*) { return false; }
++bool surface_gone(uint32_t) { return true; }
++void surface_lock(uint32_t, bool) {}
++}  // namespace gpu
++}  // namespace idroid
++
++using namespace idroid;
++
++static int failures;
++
++static void check(bool ok, const char* what) {
++  if (!ok) {
++    fprintf(stderr, "FAIL %s\n", what);
++    ++failures;
++  } else {
++    printf("ok %s\n", what);
++  }
++}
++
++int main() {
++  // 514x514 RGBA with 32-byte aligned stride (2080) and tight last-row alloc_size (513*2080 + 514*4).
++  {
++    iosurface::Props p{};
++    p.width = 514;
++    p.height = 514;
++    p.pixel_format = 0x52474241;  // 'RGBA'
++    p.bytes_per_row = 2080;
++    p.alloc_size = 0x105028;
++    check(iosurface::layout(p), "514x514 RGBA tight last row accepted");
++    check(p.bytes_per_element == 4 && p.bytes_per_row == 2080, "514x514 RGBA keeps bpe/bpr");
++    check(p.alloc_size == vm::round_up(0x105028), "514x514 RGBA page-rounded alloc_size");
++  }
++  {
++    iosurface::Props p{};
++    p.width = 514;
++    p.height = 514;
++    p.pixel_format = 0x52474241;
++    p.bytes_per_row = 2080;
++    p.alloc_size = 0x105027;  // 1 byte short of last row
++    check(!iosurface::layout(p), "514x514 RGBA 1 byte short refused");
++  }
++
++  // 360x1 A008 with omitted stride (derived 384) and exact single-row alloc_size 0x168 (360).
++  {
++    iosurface::Props p{};
++    p.width = 360;
++    p.height = 1;
++    p.pixel_format = 0x41303038;  // 'A008'
++    p.alloc_size = 0x168;
++    check(iosurface::layout(p), "360x1 A008 tight single row accepted");
++    check(p.bytes_per_element == 1 && p.bytes_per_row == 384, "360x1 A008 derives bpe=1 bpr=384");
++    check(p.alloc_size == vm::kPage, "360x1 A008 rounds alloc_size to page");
++  }
++  {
++    iosurface::Props p{};
++    p.width = 360;
++    p.height = 1;
++    p.pixel_format = 0x41303038;
++    p.alloc_size = 0x167;  // 1 byte short
++    check(!iosurface::layout(p), "360x1 A008 1 byte short refused");
++  }
++
++  // Explicit stride narrower than a row's elements must be refused.
++  {
++    iosurface::Props p{};
++    p.width = 514;
++    p.height = 514;
++    p.pixel_format = 0x52474241;
++    p.bytes_per_row = 2052;  // < 514 * 4 = 2056
++    p.alloc_size = 0x200000;
++    check(!iosurface::layout(p), "stride narrower than row_bytes refused");
++  }
++
++  // Omitted alloc_size still derives full rows * stride (including tiled elements).
++  {
++    iosurface::Props p{};
++    p.width = 35;
++    p.height = 33;
++    p.plane_count = 1;
++    p.planes[0] = {35, 33, 0, 0, 0, 2048, 16, 16};
++    check(iosurface::layout(p), "tiled plane derives full extent");
++    check(p.planes[0].bytes_per_row == 3 * 2048 && p.planes[0].size == 3 * 3 * 2048,
++          "tiled plane stride and size");
++    check(p.alloc_size == vm::round_up(3 * 3 * 2048), "tiled plane alloc_size");
++  }
++
++  // Multi-plane surface with tight last-row plane sizes keeps explicit offsets.
++  {
++    iosurface::Props p{};
++    p.width = 100;
++    p.height = 2;
++    p.plane_count = 2;
++    p.planes[0] = {100, 2, 0, 128, 128 + 100, 1, 1, 1};
++    p.planes[1] = {50, 1, 256, 128, 100, 2, 1, 1};
++    p.alloc_size = 256 + 100;
++    check(iosurface::layout(p), "multi-plane tight last rows accepted");
++    check(p.alloc_size == vm::kPage, "multi-plane alloc_size rounded to page");
++  }
++
++  // Raw 1D alloc_size-only surface (0x0 dimensions).
++  {
++    iosurface::Props p{};
++    p.alloc_size = 4096;
++    check(iosurface::layout(p), "0x0 alloc_size-only surface accepted");
++    check(p.alloc_size == vm::kPage, "0x0 alloc_size rounded to page");
++  }
++
++  // Overflow in row_bytes or rows * stride must be refused.
++  {
++    iosurface::Props p{};
++    p.width = std::numeric_limits<uint64_t>::max();
++    p.height = 2;
++    p.bytes_per_element = 4;
++    check(!iosurface::layout(p), "overflowing width * bpe refused");
++  }
++  {
++    iosurface::Props p{};
++    p.width = 16;
++    p.height = std::numeric_limits<uint64_t>::max();
++    p.bytes_per_element = 4;
++    p.bytes_per_row = 64;
++    check(!iosurface::layout(p), "overflowing rows * stride refused");
++  }
++
++  // A tight size whose last row ends on a page boundary is backed to the end of that row's
++  // padding: the GPU's copy of the surface moves whole rows at their stride.
++  {
++    iosurface::Props p{};
++    p.width = 128;
++    p.height = 43;
++    p.pixel_format = 0x42475241;  // 'BGRA'
++    p.bytes_per_row = 768;
++    p.alloc_size = 32768;  // 42 * 768 + 128 * 4: two pages exactly
++    check(iosurface::layout(p), "128x43 BGRA tight to a page boundary accepted");
++    check(p.alloc_size >= 43 * 768 && p.alloc_size == vm::round_up(43 * 768),
++          "128x43 BGRA backed to full rows");
++  }
++  {
++    iosurface::Props p{};
++    p.plane_count = 1;
++    p.planes[0] = {128, 43, 0, 768, 32768, 4, 1, 1};
++    p.alloc_size = 32768;
++    check(iosurface::layout(p) && p.alloc_size == vm::round_up(43 * 768),
++          "tight plane to a page boundary backed to full rows");
++  }
++
++  // A format whose element size is a guess keeps the creator's stride, held to full rows.
++  {
++    iosurface::Props p{};
++    p.width = 640;
++    p.height = 2;
++    p.pixel_format = 0x00000018;  // 24-bit RGB: 3 bytes an element, not the guessed 4
++    p.bytes_per_row = 1920;
++    p.alloc_size = 3840;
++    check(iosurface::layout(p) && p.bytes_per_row == 1920, "640x2 24RGB keeps its 1920-byte stride");
++  }
++  {
++    iosurface::Props p{};
++    p.width = 640;
++    p.height = 2;
++    p.pixel_format = 0x00000018;
++    p.bytes_per_row = 1920;
++    p.alloc_size = 3839;
++    check(!iosurface::layout(p), "640x2 24RGB short of full rows refused");
++  }
++  // A GPU host whose linear images take rows of 256 bytes in place (Turnip, RADV): the rows and
++  // plane offsets IOSurface works out are multiples of 256, as the bundle's placeInPlace needs.
++  gpu::g_rows = 256;
++  {
++    iosurface::Props p{};
++    p.width = 1179;  // a phone's full width: 4716 bytes of BGRA a row
++    p.height = 10;
++    p.pixel_format = 0x42475241;  // 'BGRA'
++    check(iosurface::layout(p), "1179x10 BGRA at 256");
++    check(p.bytes_per_row == 4864 && p.alloc_size == vm::round_up(4864 * 10),
++          "1179x10 BGRA rows aligned to 256");
++  }
++  {
++    iosurface::Props p{};
++    p.width = 100;
++    p.height = 3;
++    p.pixel_format = 0x34323076;  // '420v'
++    check(iosurface::layout(p), "100x3 420v at 256");
++    check(p.planes[0].bytes_per_row == 256 && p.planes[1].bytes_per_row == 256 &&
++              p.planes[1].offset == 768,
++          "420v rows and second plane's offset aligned to 256");
++  }
++  {
++    // A creator's own stride is kept, aligned or not.
++    iosurface::Props p{};
++    p.width = 514;
++    p.height = 514;
++    p.pixel_format = 0x52474241;
++    p.bytes_per_row = 2080;
++    p.alloc_size = 0x105028;
++    check(iosurface::layout(p) && p.bytes_per_row == 2080, "explicit stride kept at 256");
++  }
++  {
++    // A single row sized to its elements still fits a wider derived stride.
++    iosurface::Props p{};
++    p.width = 360;
++    p.height = 1;
++    p.pixel_format = 0x41303038;  // 'A008'
++    p.alloc_size = 0x168;
++    check(iosurface::layout(p) && p.bytes_per_row == 512, "360x1 A008 derives bpr=512 at 256");
++  }
++  // A layout that fits at 64 bytes but not at the host's wider rows keeps its 64-byte layout
++  // (the surface is then a copy for the GPU), never refused and never overlapping.
++  {
++    // A first plane with its stride left out before a second plane at an offset the creator gave:
++    // 256-byte rows would run the first plane's second row into the second plane.
++    iosurface::Props p{};
++    p.plane_count = 2;
++    p.planes[0] = {128, 2, 0, 0, 0, 1, 1, 1};
++    p.planes[1] = {64, 1, 256, 0, 0, 1, 1, 1};
++    check(iosurface::layout(p), "explicit second plane offset at 256");
++    check(p.planes[0].bytes_per_row == 128 && p.planes[0].size == 256 && p.planes[1].offset == 256,
++          "first plane keeps 64-byte rows before an explicit offset");
++  }
++  {
++    // Two rows sized to the last row's elements at 64-byte rows: 128 + 100.
++    iosurface::Props p{};
++    p.width = 100;
++    p.height = 2;
++    p.pixel_format = 0x41303038;  // 'A008'
++    p.alloc_size = 228;
++    check(iosurface::layout(p) && p.bytes_per_row == 128, "100x2 A008 of 228 bytes keeps 64-byte rows");
++  }
++  {
++    // A whole surface's size the creator gave for two planes at 64-byte rows.
++    iosurface::Props p{};
++    p.plane_count = 2;
++    p.planes[0] = {100, 2, 0, 0, 0, 1, 1, 1};
++    p.planes[1] = {50, 1, 0, 0, 0, 2, 1, 1};
++    p.alloc_size = 384;  // 2 * 128, then 128
++    check(iosurface::layout(p) && p.planes[0].bytes_per_row == 128 && p.planes[1].offset == 256,
++          "two planes in 384 bytes keep 64-byte rows");
++  }
++  {
++    // A single row sized to its elements fits 256-byte rows: no fallback needed.
++    iosurface::Props p{};
++    p.width = 128;
++    p.height = 1;
++    p.pixel_format = 0x41303038;
++    p.alloc_size = 128;
++    check(iosurface::layout(p) && p.bytes_per_row == 256, "128x1 A008 of 128 bytes at 256");
++  }
++  gpu::g_rows = 64;
++
++  if (failures) {
++    fprintf(stderr, "iosurfacetest: %d failed\n", failures);
++    return 1;
++  }
++  printf("iosurfacetest: all ok\n");
++  return 0;
++}

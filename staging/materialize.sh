@@ -20,6 +20,9 @@ test "$(git hash-object "$camera_patch")" = ef50a20ad9187b2b39d8709432ddbe4d3b52
 python3 "$repo/cpu-lab/apply.py" "$target"
 python3 "$repo/ram-lab/apply.py" "$target"
 python3 "$repo/graphics-lab/apply.py" "$target"
+surface_patch="$repo/graphics-lab/iosurface-alignment.patch"
+test "$(git hash-object "$surface_patch")" = 73cbcad0ecae9b6e68fb981d3067a8a4034d7984
+(cd "$target"; git apply --check --whitespace=nowarn "$surface_patch"; git apply --whitespace=nowarn "$surface_patch")
 chmod +x "$target"/scripts/*.sh
 test -f "$target/gpu/patches/metal2vulkan/0037-Cache-Vulkan-image-format-capability-queries.patch"
 echo "Prepared phase 1 source (no APK build)"
