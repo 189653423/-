@@ -23,6 +23,9 @@ python3 "$repo/graphics-lab/apply.py" "$target"
 surface_patch="$repo/graphics-lab/iosurface-alignment.patch"
 test "$(git hash-object "$surface_patch")" = aa3137b0f510c1fc49619af69be9f9f05bbc023f
 (cd "$target"; git apply --check --whitespace=nowarn "$surface_patch"; git apply --whitespace=nowarn "$surface_patch")
+qualcomm_patch="$repo/graphics-lab/0038-Own-inputs-use-two-subpasses-for-single-colour-passes.patch"
+test "$(git hash-object "$qualcomm_patch")" = 8941c5bd1a4ccefcb5555abf304677d8d7d4f03e
+cp "$qualcomm_patch" "$target/gpu/patches/metal2vulkan/"
 chmod +x "$target"/scripts/*.sh
 test -f "$target/gpu/patches/metal2vulkan/0037-Cache-Vulkan-image-format-capability-queries.patch"
 echo "Prepared phase 1 source (no APK build)"
