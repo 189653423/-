@@ -1,0 +1,221 @@
+--- a/app/src/dev/idroid/panel/CameraLink.java
++++ b/app/src/dev/idroid/panel/CameraLink.java
+@@ -34,6 +34,7 @@
+ import java.util.List;
+ import java.util.concurrent.CountDownLatch;
+ import java.util.concurrent.TimeUnit;
++import java.util.concurrent.Semaphore;
+ import org.json.JSONObject;
+ import org.json.JSONException;
+ 
+@@ -59,6 +60,7 @@
+     private LocalServerSocket listener;
+     private volatile Client current;
+     private volatile boolean closed;
++    private final Semaphore peerSlots = new Semaphore(8);
+     private Client activeClient;
+     private CameraDevice camera;
+     private ImageReader reader;
+@@ -90,9 +92,23 @@
+                     try { peer.close(); } catch (IOException ignored) {}
+                     break;
+                 }
+-                new Thread(() -> handleClient(peer), "camera-peer").start();
++                if (!peerSlots.tryAcquire()) {
++                    try { peer.close(); } catch (IOException ignored) {}
++                    continue;
++                }
++                try {
++                    new Thread(() -> {
++                        try { handleClient(peer); }
++                        finally { peerSlots.release(); }
++                    }, "camera-peer").start();
++                } catch (RuntimeException | Error e) {
++                    peerSlots.release();
++                    try { peer.close(); } catch (IOException ignored) {}
++                    throw e;
++                }
+             } catch (IOException e) {
+                 if (!closed) Log.w("iDroidCamera", "Capture listener closed", e);
++                break; // an invalid listening socket must not cause a busy loop
+             }
+         }
+     }
+--- a/app/src/dev/idroid/panel/PanelLink.java
++++ b/app/src/dev/idroid/panel/PanelLink.java
+@@ -9,7 +9,6 @@
+ import java.net.Socket;
+ import java.nio.ByteBuffer;
+ import java.nio.ByteOrder;
+-import java.util.concurrent.LinkedBlockingQueue;
+ 
+ /**
+  * The client end of ikernel's panel link (kernel/hostlink.h): frames, the panel's power
+@@ -50,7 +49,7 @@
+     private final Listener listener;
+     private final android.content.Context context;
+     private MotionSensors sensors;
+-    private final LinkedBlockingQueue<byte[]> outgoing = new LinkedBlockingQueue<>();
++    private final PanelOutput<Socket> outgoing = new PanelOutput<>();
+     private volatile boolean running = true;
+     private boolean started;
+     private int port = PORT;
+@@ -160,7 +159,7 @@
+     }
+ 
+     private void send(ByteBuffer packet) {
+-        if (socket != null) outgoing.offer(packet.array());
++        outgoing.offer(socket, packet.array());
+     }
+ 
+     private void readLoop() {
+@@ -173,7 +172,7 @@
+                 s.setTcpNoDelay(true);
+                 synchronized (this) {  // a new server has no time for the touches yet
+                     if (!running) break;
+-                    outgoing.clear();
++                    outgoing.reset(s);
+                     touchTime = 0;
+                     socket = s;
+                 }
+@@ -208,6 +207,7 @@
+                 sensors.off();
+                 synchronized (this) {
+                     socket = null;
++                    outgoing.reset(null);
+                 }
+                 if (notified) listener.onConnection(this, false);
+             }
+@@ -222,11 +222,10 @@
+     private void writeLoop() {
+         while (running) {
+             try {
+-                byte[] packet = outgoing.take();
+-                Socket s = socket;
+-                if (s == null) continue;
+-                OutputStream out = s.getOutputStream();
+-                out.write(packet);
++                PanelOutput.Batch<Socket> batch = outgoing.take();
++                if (batch.owner != socket) continue;
++                OutputStream out = batch.owner.getOutputStream();
++                out.write(batch.bytes);
+                 out.flush();
+             } catch (InterruptedException e) {
+                 return;
+--- /dev/null
++++ b/app/src/dev/idroid/panel/PanelOutput.java
+@@ -0,0 +1,44 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package dev.idroid.panel;
++
++import java.util.ArrayDeque;
++
++/** Batches only already queued messages; no waiting to fill a batch or dropping events.
++ * A reconnect atomically discards the old session's pending messages. */
++final class PanelOutput<T> {
++    private final ArrayDeque<byte[]> queue = new ArrayDeque<>();
++    private T owner;
++    static final class Batch<T> {
++        final T owner;
++        final byte[] bytes;
++        Batch(T owner, byte[] bytes) { this.owner = owner; this.bytes = bytes; }
++    }
++    synchronized void reset(T next) {
++        owner = next;
++        queue.clear();
++    }
++    synchronized int size() { return queue.size(); }
++    synchronized void offer(T from, byte[] packet) {
++        if (from == null || from != owner) return;
++        queue.addLast(packet);
++        notifyAll();
++    }
++    synchronized Batch<T> take() throws InterruptedException {
++        while (queue.isEmpty()) wait();
++        int count = 0, bytes = 0;
++        for (byte[] p : queue) {
++            if (count == 64) break;
++            ++count;
++            bytes += p.length;
++        }
++        if (count == 1) return new Batch<>(owner, queue.removeFirst());
++        byte[] combined = new byte[bytes];
++        int at = 0;
++        for (int i = 0; i < count; ++i) {
++            byte[] p = queue.removeFirst();
++            System.arraycopy(p, 0, combined, at, p.length);
++            at += p.length;
++        }
++        return new Batch<>(owner, combined);
++    }
++}
+--- a/guest/dns/idroid-dns.c
++++ b/guest/dns/idroid-dns.c
+@@ -179,8 +179,12 @@
+     uint32_t addresses[16];
+     size_t size = sizeof addresses;
+     name[name_len] = 0;
+-    if (sysctlbyname("net.idroid.resolve4", addresses, &size, name, name_len)) size = 0;
++    if (sysctlbyname("net.idroid.resolve4", addresses, &size, name, name_len)) {
++      size = 0;
++      out[3] = 0x82; // SERVFAIL: do not negatively cache a transport failure
++    }
+     if (size > sizeof addresses) size = sizeof addresses;
++    if (size / 4 > (sizeof out - len) / 16) out[2] |= 0x02; // TC: not all A records fit
+     for (size_t i = 0; i < size / 4 && len + 16 <= sizeof out; ++i, ++count) {
+       // The name is the question's (a pointer to offset 12), class IN, a minute.
+       const uint8_t rr[12] = {0xc0, kDnsHeader, 0, 1, 0, 1, 0, 0, 0, kDnsTtl, 0, 4};
+--- /dev/null
++++ b/tests/host/PanelOutputTest.java
+@@ -0,0 +1,51 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package dev.idroid.panel;
++import java.nio.ByteBuffer;
++import java.util.concurrent.atomic.AtomicReference;
++
++public final class PanelOutputTest {
++    private static void check(boolean ok) { if (!ok) throw new AssertionError(); }
++    private static byte[] msg(int value) { return ByteBuffer.allocate(4).putInt(value).array(); }
++    public static void main(String[] args) throws Exception {
++        PanelOutput<Object> q = new PanelOutput<>();
++        Object a = new Object(), b = new Object();
++        q.reset(a);
++        for (int i=0;i<30000;i++) q.offer(a,msg(i));
++        int n=0, writes=0;
++        while(n<30000) {
++            PanelOutput.Batch<Object> batch=q.take();
++            check(batch.owner==a && batch.bytes.length<=256);
++            ByteBuffer in=ByteBuffer.wrap(batch.bytes);
++            while(in.hasRemaining()) check(in.getInt()==n++);
++            writes++;
++        }
++        check(writes==469);
++        q.offer(a,msg(99));
++        PanelOutput.Batch<Object> old=q.take();
++        q.offer(a,msg(100));
++        q.reset(b);
++        q.offer(a,msg(101));
++        q.offer(b,msg(7));
++        check(old.owner==a && q.size()==1);
++        PanelOutput.Batch<Object> fresh=q.take();
++        check(fresh.owner==b && ByteBuffer.wrap(fresh.bytes).getInt()==7);
++        AtomicReference<Throwable> failure=new AtomicReference<>();
++        Thread reader=new Thread(()->{
++            try {
++                int next=0;
++                while(next<50000) {
++                    PanelOutput.Batch<Object> batch=q.take();
++                    check(batch.owner==b);
++                    ByteBuffer in=ByteBuffer.wrap(batch.bytes);
++                    while(in.hasRemaining()) check(in.getInt()==next++);
++                }
++            } catch(Throwable t) {failure.set(t);}
++        });
++        reader.setDaemon(true);
++        reader.start();
++        for(int i=0;i<50000;i++) q.offer(b,msg(i));
++        reader.join(5000);
++        check(!reader.isAlive() && failure.get()==null && q.size()==0);
++        System.out.println("PASS: 30000 queued events -> "+writes+" writes; 50000 concurrent events ordered; reconnect isolation");
++    }
++}
