@@ -1,0 +1,54 @@
+name: Graphics runtime source and adapter contract (no APK)
+on:
+  push:
+    branches: [stability-graphics]
+    paths: ['.github/workflows/graphics-boundary.yml', 'graphics-lab/runtime-boundary.py', 'graphics-lab/gpu-sources-overlay.sh', 'staging/materialize.sh']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  source-scan:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - run: bash staging/materialize.sh "$RUNNER_TEMP/idroid-src"
+      - name: Materialize exact runtime
+        run: |
+          cd "$RUNNER_TEMP/idroid-src"
+          scripts/gpu-sources.sh metal2vulkan
+      - name: Run original upstream source-scan tests without compiling the graphics crates
+        run: |
+          cd "$RUNNER_TEMP/idroid-src/work/src/metal2vulkan"
+          baseline=$(git rev-list --reverse refs/idroid/base..HEAD | sed -n '36p')
+          test -n "$baseline"
+          git diff --exit-code "$baseline" HEAD -- crates/metal2vulkan-runtime/src/tests/one_path.rs
+          export CARGO_MANIFEST_DIR="$PWD/crates/metal2vulkan-runtime"
+          python3 - <<'PY'
+          import os
+          from pathlib import Path
+          root = Path(os.environ['CARGO_MANIFEST_DIR'])
+          source = (root / 'src/tests/mod.rs').read_text()
+          start = source.index('pub(crate) fn crate_dir()')
+          end = source.index('/// The instructions of SPIR-V module', start)
+          helpers = source[start:end]
+          original = root / 'src/tests/one_path.rs'
+          harness = Path(os.environ['RUNNER_TEMP']) / 'one-path.rs'
+          harness.write_text('mod tests {\n' + helpers + '\n#[path = "' + str(original) + '"]\nmod one_path;\n}\n')
+          PY
+          rustc --edition=2024 --test "$RUNNER_TEMP/one-path.rs" -o "$RUNNER_TEMP/one-path"
+          "$RUNNER_TEMP/one-path" --nocapture
+  adapter:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - run: bash staging/materialize.sh "$RUNNER_TEMP/idroid-src"
+      - name: Materialize both pinned GPU sources
+        run: |
+          cd "$RUNNER_TEMP/idroid-src"
+          scripts/gpu-sources.sh metal2vulkan reims-vgpu
+      - name: Check driver selection in the actual Vulkan integration crate
+        run: |
+          cd "$RUNNER_TEMP/idroid-src/work/src/reims-vgpu"
+          cargo test --release -p reims-vgpu-vulkan --lib idroid_driver_compatibility_keeps_existing_scope -- --nocapture
