@@ -2,7 +2,7 @@ name: Graphics effects Vulkan execution (no APK)
 on:
   push:
     branches: [stability-graphics]
-    paths: ['.github/workflows/graphics-effects.yml']
+    paths: ['.github/workflows/graphics-effects.yml', 'graphics-lab/**', 'staging/**']
   workflow_dispatch:
 permissions:
   contents: read
@@ -18,6 +18,9 @@ jobs:
           sudo apt-get update -q
           sudo apt-get install -y llvm spirv-tools spirv-cross mesa-vulkan-drivers vulkan-tools vulkan-validationlayers libvulkan1
           vulkaninfo --summary
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest
       - name: Materialize exact patched translator
         run: |
           cd "$RUNNER_TEMP/idroid-src"
@@ -25,14 +28,14 @@ jobs:
       - name: Execute framebuffer-fetch rendering
         run: |
           cd "$RUNNER_TEMP/idroid-src/work/src/metal2vulkan"
-          RUSTFLAGS='--cfg m2v_cpu_icd' cargo test --release -p metal2vulkan-runtime --lib tests::fetch -- --nocapture
+          RUSTFLAGS='--cfg m2v_cpu_icd' cargo nextest run --release --no-fail-fast -p metal2vulkan-runtime --lib tests::fetch --no-capture
       - name: Execute imageblock operations
         if: ${{ !cancelled() }}
         run: |
           cd "$RUNNER_TEMP/idroid-src/work/src/metal2vulkan"
-          RUSTFLAGS='--cfg m2v_cpu_icd' cargo test --release -p metal2vulkan-runtime --lib tests::imageblock -- --nocapture
+          RUSTFLAGS='--cfg m2v_cpu_icd' cargo nextest run --release --no-fail-fast -p metal2vulkan-runtime --lib tests::imageblock --no-capture
       - name: Execute render-pass operations
         if: ${{ !cancelled() }}
         run: |
           cd "$RUNNER_TEMP/idroid-src/work/src/metal2vulkan"
-          RUSTFLAGS='--cfg m2v_cpu_icd' cargo test --release -p metal2vulkan-runtime --lib tests::render_pass -- --nocapture
+          RUSTFLAGS='--cfg m2v_cpu_icd' cargo nextest run --release --no-fail-fast -p metal2vulkan-runtime --lib tests::render_pass --no-capture
