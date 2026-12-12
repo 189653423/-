@@ -1,0 +1,440 @@
+--- a/app/res/values/strings.xml
++++ b/app/res/values/strings.xml
+@@ -219,4 +219,6 @@
+     <string name="experimental_renderbox_warning">Tries GPU rendering instead of the upstream CPU workaround. Widgets or the UI may render incorrectly or crash. Turn off to restore compatibility. Applies next guest boot.</string>
+     <string name="experimental_on">On (next boot)</string>
+     <string name="experimental_off">Off (next boot)</string>
++    <string name="gpu_trace_title">Detailed GPU profiling</string>
++    <string name="gpu_trace_warning">Records per-call GPU statistics at a CPU cost. Off by default; shader errors and CPU/RAM/FPS monitoring remain enabled. Applies next guest boot.</string>
+ </resources>
+--- a/app/res/values-ru/experimental.xml
++++ b/app/res/values-ru/experimental.xml
+@@ -7,4 +7,6 @@
+     <string name="experimental_renderbox_warning">Пробует графический процессор вместо штатного обходного решения на CPU. Возможны ошибки отрисовки или вылеты. Можно отключить и восстановить совместимость. Действует при следующем запуске iOS.</string>
+     <string name="experimental_on">Включено (следующая загрузка)</string>
+     <string name="experimental_off">Выключено (следующая загрузка)</string>
++    <string name="gpu_trace_title">Подробное профилирование GPU</string>
++    <string name="gpu_trace_warning">Записывает статистику графических вызовов с дополнительной нагрузкой на CPU. По умолчанию выключено; ошибки шейдеров и замеры CPU/RAM/FPS сохраняются. Действует при следующем запуске.</string>
+ </resources>
+--- a/app/src/dev/idroid/panel/ExperimentalFeatures.java
++++ b/app/src/dev/idroid/panel/ExperimentalFeatures.java
+@@ -5,6 +5,7 @@
+ 
+ final class ExperimentalFeatures {
+     static final String APPLE = "experimental_apple_services", RENDERBOX = "experimental_renderbox_gpu";
++    static final String GPU_TRACE = "detailed_gpu_trace";
+     static boolean enabled(Context c, String key) {
+         return c.getSharedPreferences("panel", Context.MODE_PRIVATE).getBoolean(key, false);
+     }
+--- a/app/src/dev/idroid/panel/Gpu.java
++++ b/app/src/dev/idroid/panel/Gpu.java
+@@ -115,13 +115,14 @@
+                 // The frames go to this app's window through the relay the package carries for a
+                 // host of another user (the development boot's): for this one it only connects.
+                 // For debugging, a file gpu-host.args beside the root, one argument a line: the
+-                // host's options in place of -v (--trace: a line for each command buffer), after
++                // host's options in place of the selected diagnostics (--trace: a line per command buffer), after
+                 // the driver's, so that they can change them.
+                 List<String> cmd = new ArrayList<>();
+                 cmd.add(host.getPath());
+                 cmd.addAll(driver(c, turnip));
+                 List<String> flags = Kernel.lines(new File(home, "gpu-host.args"));
+-                if (flags.isEmpty()) cmd.add("-v"); else cmd.addAll(flags);
++                if (!flags.isEmpty()) cmd.addAll(flags);
++                else if (ExperimentalFeatures.enabled(c, ExperimentalFeatures.GPU_TRACE)) cmd.add("-v");
+                 // The pictures are the guest's panel (--mode): the app lays the panel out by
+                 // them, and the identity says what the guest was told to draw. A watch's stay the
+                 // iPhone's, as its case is sized from the watch's own (PanelView, WatchCase).
+--- a/app/src/dev/idroid/panel/SettingsActivity.java
++++ b/app/src/dev/idroid/panel/SettingsActivity.java
+@@ -226,6 +226,8 @@
+             experimentalRow(experimental, ExperimentalFeatures.RENDERBOX, R.string.experimental_renderbox,
+                     R.string.experimental_renderbox_warning);
+         }
++        experimentalRow(group(null), ExperimentalFeatures.GPU_TRACE, R.string.gpu_trace_title,
++                R.string.gpu_trace_warning);
+         g = group(null);
+         if (Device.current(this) == Device.PHONE)
+             row(g, getString(R.string.clip_title), getString(R.string.clip_detail), v -> GuestClipboard.menu(this));
+--- a/gpu/host/gpu-host.cpp
++++ b/gpu/host/gpu-host.cpp
+@@ -91,6 +91,7 @@
+ 
+ #include "display_out.hpp"
+ #include "frame_hint.hpp"
++#include "reply_waiter.hpp"
+ 
+ // SIGUSR2: every thread's frames (module + offset), for a call that never comes back from the
+ // library or the driver. Each thread writes its own, one at a time.
+@@ -767,12 +768,7 @@
+   }
+ 
+  private:
+-  struct Waiter {
+-    uint32_t type;
+-    std::vector<uint8_t> reply;
+-    bool done;
+-    uint32_t sent_type = 0;  // the message's, for the dump
+-  };
++  using Waiter = GpuReplyWaiter;
+ 
+   using SizeDescKey = std::array<uint8_t, sizeof(RgfxTextureDescriptor)>;
+   struct SizeDescHash {
+@@ -937,11 +933,7 @@
+           if (h.type == RGFX_EVT_COMPLETE && present_answered(h.seqno, status_of(bytes))) continue;
+           std::lock_guard<std::mutex> hold(lock_);
+           auto it = waiters_.find(h.seqno);
+-          if (it != waiters_.end() && it->second.type == h.type) {
+-            it->second.reply = std::move(bytes);
+-            it->second.done = true;
+-            replies_changed_.notify_all();
+-          }
++          if (it != waiters_.end()) it->second.complete(h.type, std::move(bytes));
+         }
+         arm_control();
+         if (load64(ring0_complete() + kProducer) == consumed_) break;
+@@ -1045,7 +1037,7 @@
+       produced_ += message.size();
+       if (reply_type != 0) {
+         std::lock_guard<std::mutex> hold(lock_);
+-        waiters_[seqno] = Waiter{reply_type, {}, false, h.type};
++        waiters_.try_emplace(seqno, reply_type, h.type);
+       }
+       store64(ring0_submit() + kProducer, produced_);
+       __atomic_thread_fence(__ATOMIC_SEQ_CST);
+@@ -1055,19 +1047,22 @@
+     if (reply_type == 0) return kIOReturnSuccess;
+     std::unique_lock<std::mutex> hold(lock_);
+     int32_t r = kIOReturnSuccess;
+-    while (!waiters_[seqno].done) {
+-      replies_changed_.wait_for(hold, std::chrono::milliseconds(200));
+-      if (waiters_[seqno].done) break;
++    // std::map nodes remain stable: only this thread erases its own sequence.
++    auto entry = waiters_.find(seqno);
++    Waiter& waiter = entry->second;
++    while (!waiter.done) {
++      waiter.changed.wait_for(hold, std::chrono::milliseconds(200));
++      if (waiter.done) break;
+       hold.unlock();  // (the caller's question may post)
+       const bool is_gone = gone();
+       hold.lock();
+-      if (is_gone && !waiters_[seqno].done) {
++      if (is_gone && !waiter.done) {
+         r = kIOReturnAborted;
+         break;
+       }
+     }
+-    if (r == kIOReturnSuccess && reply) *reply = std::move(waiters_[seqno].reply);
+-    waiters_.erase(seqno);
++    if (r == kIOReturnSuccess && reply) *reply = std::move(waiter.reply);
++    waiters_.erase(entry);
+     return r;
+   }
+   int32_t post(std::vector<uint8_t> message, uint32_t reply_type = 0, std::vector<uint8_t>* reply = nullptr) {
+@@ -1235,7 +1230,8 @@
+         c->closed = true;
+         closer = true;
+         c->wakes_changed.notify_all();
+-        replies_changed_.notify_all();
++        // Disconnect is rare; wake all so their existing gone() checks run promptly.
++        for (auto& [seq, waiter] : waiters_) waiter.changed.notify_one();
+         // Its calls in flight leave first: each sees the close at its next look.
+         c->wakes_changed.wait(hold, [&] { return c->calls == 0; });
+       }
+@@ -3123,7 +3119,6 @@
+   uint64_t seqno_ = 0;
+ 
+   std::mutex lock_;  // all below, and every Client
+-  std::condition_variable replies_changed_;  // waiters_
+   std::condition_variable queues_changed_;   // Queue completion / teardown (surface_lock)
+   std::condition_variable events_changed_;   // events_ (display_wait)
+   std::map<uint64_t, Waiter> waiters_;
+--- /dev/null
++++ b/gpu/host/reply_waiter.hpp
+@@ -0,0 +1,26 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++#pragma once
++#include <condition_variable>
++#include <cstdint>
++#include <vector>
++#include <utility>
++
++namespace idroid {
++// All fields and notifications are protected by the host's existing mutex.
++// A reply belongs to exactly one outstanding sequence, not every waiting thread.
++struct GpuReplyWaiter {
++  const uint32_t type;
++  const uint32_t sent_type;
++  std::vector<uint8_t> reply;
++  bool done = false;
++  std::condition_variable changed;
++  GpuReplyWaiter(uint32_t type, uint32_t sent_type) : type(type), sent_type(sent_type) {}
++  bool complete(uint32_t actual_type, std::vector<uint8_t>&& bytes) {
++    if (actual_type != type || done) return false;
++    reply = std::move(bytes);
++    done = true;
++    changed.notify_one();
++    return true;
++  }
++};
++}
+--- a/kernel/shm.cpp
++++ b/kernel/shm.cpp
+@@ -1,6 +1,7 @@
+ // SPDX-License-Identifier: GPL-3.0-or-later
+ 
+ #include "shm.h"
++#include "shm_pages.h"
+ 
+ #include <fcntl.h>
+ #include <linux/futex.h>
+@@ -59,14 +60,40 @@
+ constexpr uint64_t kLookUs = 4;  // brief spin for short critical sections without starving preempted holders
+ 
+ inline uint64_t ticks() {
++#if defined(__aarch64__)
+   uint64_t t;
+   asm volatile("mrs %0, cntvct_el0" : "=r"(t));
+   return t;
++#else
++  // Host-side Linux tests exercise the real allocator, not guest CPU emulation.
++  struct timespec ts{};
++  clock_gettime(CLOCK_MONOTONIC, &ts);
++  return uint64_t(ts.tv_sec) * 1000000000 + ts.tv_nsec;
++#endif
+ }
+ inline uint64_t tick_rate() {
++#if defined(__aarch64__)
+   uint64_t f;
+   asm volatile("mrs %0, cntfrq_el0" : "=r"(f));
+   return f;
++#else
++  return 1000000000;
++#endif
++}
++inline void spin_hint() {
++#if defined(__aarch64__)
++  asm volatile("yield");
++#elif defined(__x86_64__) || defined(__i386__)
++  asm volatile("pause");
++#endif
++}
++size_t host_page_size() {
++  static const size_t page = [] {
++    const long n = sysconf(_SC_PAGESIZE);
++    if (n <= 0 || (n & (n - 1))) fatal("shared arena: invalid host page size");
++    return static_cast<size_t>(n);
++  }();
++  return page;
+ }
+ 
+ // Does thread `tid` (of any process) still run? /proc/<tid>/stat: "pid (comm) state ...";
+@@ -107,7 +134,7 @@
+       }();
+       uint64_t t0 = ticks();
+       do {
+-        asm volatile("yield");
++        spin_hint();
+         v = s_.load(std::memory_order_relaxed);
+       } while ((v & kTid) != 0 && ticks() - t0 < kLimit);
+       continue;
+@@ -172,6 +199,7 @@
+ }
+ 
+ void* alloc(size_t n) {
++  if (n > kArenaSize - sizeof(Block)) fatal("shared arena: oversized allocation");
+   int c = class_of(n + sizeof(Block));
+   Block* b;
+   bool fresh = false;  // fresh arena memory is already zero (memfd pages)
+@@ -207,18 +235,26 @@
+   // message of every process takes.
+   b->next = nullptr;
+   void* r = b + 1;
+-  if (!fresh) memset(r, 0, b->size - sizeof(Block));
++  if (!fresh) {
++    // Large freed blocks have holes in the memfd. Do not fault every page back into RAM
++    // just to fill it with zeros: clear complete pages through MADV_REMOVE and keep
++    // the boundary bytes correct. Small blocks still use the fast memset path.
++    if (c < 0) zero(r, b->size - sizeof(Block));
++    else memset(r, 0, b->size - sizeof(Block));
++  }
+   return r;
+ }
+ 
+ void zero(void* p, size_t len) {
+-  uintptr_t a = reinterpret_cast<uintptr_t>(p), e = a + len;
+-  uintptr_t pa = (a + 4095) & ~uintptr_t{4095}, pe = e & ~uintptr_t{4095};
+-  if (pe <= pa) { memset(p, 0, len); return; }
+-  memset(p, 0, pa - a);
+-  if (madvise(reinterpret_cast<void*>(pa), pe - pa, MADV_REMOVE) != 0)
+-    memset(reinterpret_cast<void*>(pa), 0, pe - pa);
+-  memset(reinterpret_cast<void*>(pe), 0, e - pe);
++  const uintptr_t a = reinterpret_cast<uintptr_t>(p);
++  const auto span = interior_pages(a, len, host_page_size());
++  if (!span.length) { if (len) memset(p, 0, len); return; }
++  const size_t head = span.start - a;
++  memset(p, 0, head);
++  if (madvise(reinterpret_cast<void*>(span.start), span.length, MADV_REMOVE) != 0)
++    memset(reinterpret_cast<void*>(span.start), 0, span.length);
++  const size_t used = head + span.length;
++  memset(reinterpret_cast<void*>(a + used), 0, len - used);
+ }
+ 
+ void free(void* p) {
+@@ -228,7 +264,10 @@
+   const bool small = c >= 0 && (32ull << c) == b->size;
+   // Give a large block's pages back to the memfd (before the lock: it is still the
+   // caller's alone); the block stays reusable.
+-  if (!small) madvise(reinterpret_cast<uint8_t*>(b) + 4096, b->size > 4096 ? b->size - 4096 : 0, MADV_REMOVE);
++  if (!small) {
++    const auto span = interior_pages(reinterpret_cast<uintptr_t>(p), b->size - sizeof(Block), host_page_size());
++    if (span.length) madvise(reinterpret_cast<void*>(span.start), span.length, MADV_REMOVE);
++  }
+   Hold h(g_hdr->lock);
+   if (small) {
+     b->next = g_hdr->free_class[c];
+--- /dev/null
++++ b/kernel/shm_pages.h
+@@ -0,0 +1,21 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++#pragma once
++#include <cstddef>
++#include <cstdint>
++
++namespace idroid::shm {
++// Return the complete host pages strictly inside [begin, begin+len).
++// Never punch out a neighboring allocation or the allocator's own header.
++struct PageSpan { uintptr_t start; size_t length; };
++inline PageSpan interior_pages(uintptr_t begin, size_t len, size_t page) {
++  if (!page || (page & (page - 1)) || len > UINTPTR_MAX - begin) return {begin, 0};
++  const uintptr_t end = begin + len;
++  const size_t misalignment = begin & (page - 1);
++  const size_t head = misalignment ? page - misalignment : 0;
++  if (head > len) return {begin, 0};
++  const uintptr_t start = begin + head;
++  const uintptr_t last = end & ~static_cast<uintptr_t>(page - 1);
++  if (last <= start) return {begin, 0};
++  return {start, static_cast<size_t>(last - start)};
++}
++}
+--- /dev/null
++++ b/tests/host/gpu_reply_waiter_test.cpp
+@@ -0,0 +1,58 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++#include "../../gpu/host/reply_waiter.hpp"
++#include <cassert>
++#include <chrono>
++#include <cstdio>
++#include <map>
++#include <mutex>
++#include <thread>
++#include <atomic>
++using namespace std::chrono_literals;
++using idroid::GpuReplyWaiter;
++int main() {
++  constexpr int N = 32, rounds = 100;
++  std::mutex lock;
++  std::map<uint64_t, GpuReplyWaiter> pending;
++  std::atomic<int> ready{0}, finished{0};
++  std::atomic<uint64_t> unrelated{0};
++  for (int i=0;i<N;i++) pending.try_emplace(i, 7, 5);
++  std::vector<std::thread> threads;
++  for (int i=0;i<N;i++) threads.emplace_back([&,i]{
++    std::unique_lock<std::mutex> hold(lock);
++    auto &w=pending.at(i);
++    ready++;
++    for(int r=0;r<rounds;r++) {
++      while(!w.done) {
++        assert(w.changed.wait_for(hold, 10s) != std::cv_status::timeout);
++        if(!w.done) unrelated++;
++      }
++      assert(w.reply.size()==2 && w.reply[0]==i && w.reply[1]==r);
++      w.done=false;
++      finished++;
++    }
++  });
++  while(ready!=N) std::this_thread::yield();
++  for(int r=0;r<rounds;r++) {
++    for(int i=N-1;i>=0;i--) {
++      std::lock_guard<std::mutex> hold(lock);
++      auto &w=pending.at(i);
++      assert(!w.complete(9,{0}));
++      assert(w.complete(7,{static_cast<uint8_t>(i),static_cast<uint8_t>(r)}));
++      assert(!w.complete(7,{0}));
++    }
++    while(finished!=(r+1)*N) std::this_thread::yield();
++  }
++  for(auto &t:threads) t.join();
++  printf("gpu_reply_waiter: %d correct targeted replies, %llu unrelated wakes\n", finished.load(), (unsigned long long)unrelated.load());
++  // Completion before the waiter starts: no lost notification.
++  GpuReplyWaiter early(7,5);
++  assert(early.complete(7,{42}) && early.done && early.reply[0]==42);
++  // A disconnect notification must wake a pending waiter even without a reply.
++  GpuReplyWaiter disconnected(7,5); bool closing=false;
++  std::atomic<bool> waiting{false};
++  std::thread t([&]{std::unique_lock<std::mutex> h(lock); waiting=true;
++    assert(disconnected.changed.wait_for(h, 2s, [&]{return closing;})); assert(!disconnected.done);});
++  while(!waiting) std::this_thread::yield();
++  {std::lock_guard<std::mutex> h(lock); closing=true; disconnected.changed.notify_one();}
++  t.join(); puts("early reply, wrong type, duplicate reply, disconnect: pass");
++}
+--- /dev/null
++++ b/tests/host/shm_pages_test.cpp
+@@ -0,0 +1,57 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++#include "../../kernel/shm.h"
++#include "../../kernel/shm_pages.h"
++#include <cassert>
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++#include <cstdarg>
++#include <thread>
++#include <vector>
++#include <sys/wait.h>
++#include <sys/mman.h>
++#include <unistd.h>
++namespace idroid {
++void logf(const char* fmt, ...) { va_list ap; va_start(ap,fmt); vfprintf(stderr,fmt,ap); va_end(ap); }
++[[noreturn]] void fatal(const char* fmt, ...) { va_list ap; va_start(ap,fmt); vfprintf(stderr,fmt,ap); va_end(ap); abort(); }
++}
++using namespace idroid;
++int main() {
++  unsigned cases=0;
++  for (size_t page : {4096ul,16384ul,65536ul}) {
++    for(size_t offset : {0ul,1ul,16ul,4095ul,page-1,page}) for(size_t len : {0ul,1ul,page-1,page,page+1,2*page,5*page+3}) {
++      uintptr_t a=page*2+offset; auto s=shm::interior_pages(a,len,page);
++      if(s.length) { assert(s.start%page==0 && s.length%page==0); assert(s.start>=a && s.start+s.length<=a+len); }
++      uintptr_t first=(a+page-1)&~(page-1), last=(a+len)&~(page-1);
++      assert(s.length==(last>first?last-first:0)); cases++;
++    }
++  }
++  assert(shm::interior_pages(UINTPTR_MAX-8,20,4096).length==0);
++  shm::init();
++  constexpr size_t n=3*1024*1024+29;
++  auto* a=static_cast<unsigned char*>(shm::alloc(1024)); auto* b=static_cast<unsigned char*>(shm::alloc(n)); auto* c=static_cast<unsigned char*>(shm::alloc(1024));
++  memset(a,0x33,1024); memset(b,0x7f,n); memset(c,0x55,1024);
++  shm::zero(b+13,n-31);
++  for(size_t i=0;i<n;i++) assert(b[i]==((i<13||i>=n-18)?0x7f:0));
++  shm::free(b); auto* again=static_cast<unsigned char*>(shm::alloc(n)); assert(again==b);
++  // Check resident pages BEFORE reading the recycled buffer (reads fault pages in).
++  const long page=sysconf(_SC_PAGESIZE);
++  auto inner=shm::interior_pages((uintptr_t)again,n,page);
++  std::vector<unsigned char> resident(inner.length/page);
++  assert(mincore((void*)inner.start,inner.length,resident.data())==0);
++  size_t count=0; for(auto v:resident) count+=v&1;
++  printf("large recycled block: %zu / %zu resident interior pages before read\n",count,resident.size());
++  // MADV_REMOVE can be denied on some Android kernels: correctness still applies there.
++  for(size_t i=0;i<n;i++) assert(!again[i]);
++  for(size_t i=0;i<1024;i++) assert(a[i]==0x33 && c[i]==0x55);
++  shm::free(a); shm::free(c); shm::free(again);
++  std::vector<std::thread> threads;
++  for(int t=0;t<8;t++) threads.emplace_back([=]{for(int i=0;i<2000;i++){size_t sz=64+(i%2000);auto* p=(unsigned char*)shm::alloc(sz); for(size_t j=0;j<sz;j++) assert(!p[j]); memset(p,t+1,sz); shm::free(p);}});
++  for(auto& t:threads)t.join();
++  // Shared-memory allocator is also used across forked guest processes.
++  pid_t pid=fork(); assert(pid>=0);
++  if(!pid){for(int i=0;i<1000;i++){void* p=shm::alloc(5000);memset(p,1,5000);shm::free(p);} _exit(0);}
++  for(int i=0;i<1000;i++){void* p=shm::alloc(5000);memset(p,2,5000);shm::free(p);}
++  int status=0;assert(waitpid(pid,&status,0)==pid && WIFEXITED(status) && WEXITSTATUS(status)==0);
++  printf("shm_pages: %u page layouts, zero/reuse/adjacent data, 18000 concurrent alloc/free pairs passed\n",cases);
++}
