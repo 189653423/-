@@ -1,0 +1,1899 @@
+diff --git a/.github/workflows/apk.yml b/.github/workflows/apk.yml
+index a1c8163..9fc39d9 100644
+--- a/.github/workflows/apk.yml
++++ b/.github/workflows/apk.yml
+@@ -8,14 +8,14 @@
+ # a key made for the run signs it; a tag will not be released that way.
+ name: APK
+ 
++# User review gate: explicitly dispatch the build after approval.
+ on:
+-  push:
+-    branches: [main]
+-    tags: ['v*']
+-    paths-ignore: ['site/**', '**/*.md', '.github/workflows/site.yml', '.github/workflows/issues.yml', '.github/workflows/pr-review.yml', '.github/workflows/docker.yml', '.github/ISSUE_TEMPLATE/**', '.github/scripts/**', '.github/prompts/**']
+-  pull_request:
+-    paths-ignore: ['site/**', '**/*.md', '.github/workflows/site.yml', '.github/workflows/issues.yml', '.github/workflows/pr-review.yml', '.github/workflows/docker.yml', '.github/ISSUE_TEMPLATE/**', '.github/scripts/**', '.github/prompts/**']
+   workflow_dispatch:
++    inputs:
++      allow_fresh_signing:
++        description: "Allow a new signing key (NOT an update to an existing installation)"
++        type: boolean
++        default: false
+ 
+ # A pull request's newer push ends its older run. A run on main or a tag goes to its end: it is
+ # the one whose kept builds (the caches below) every pull request reads, and ended early it keeps
+@@ -43,6 +43,16 @@ jobs:
+         with:
+           fetch-depth: 0   # all of the history and its tags: the app's version (scripts/build-apk.sh)
+ 
++      - name: Signing preflight
++        env:
++          KEYSTORE: ${{ secrets.ANDROID_KEYSTORE }}
++          ALLOW_FRESH: ${{ inputs.allow_fresh_signing }}
++        run: |
++          if [ -z "$KEYSTORE" ] && [ "$ALLOW_FRESH" != true ]; then
++            echo "::error::No persistent signing key. An existing installation cannot be updated with a new key."
++            exit 1
++          fi
++
+       - name: Toolchains
+         run: |
+           echo "ANDROID_NDK=$ANDROID_HOME/ndk/29.0.14206865" >> "$GITHUB_ENV"
+@@ -153,6 +163,8 @@ jobs:
+           fi
+ 
+       - name: APK
++        env:
++          VERSION_NAME: stability-perf
+         run: |
+           set -o pipefail
+           scripts/build-apk.sh | tee build/apk.log
+diff --git a/.github/workflows/test.yml b/.github/workflows/test.yml
+index 4012a63..5132219 100644
+--- a/.github/workflows/test.yml
++++ b/.github/workflows/test.yml
+@@ -95,6 +95,28 @@ jobs:
+             app/src/dev/idroid/panel/AudioDrain.java app/src/dev/idroid/panel/DriverOrder.java \
+             app/src/dev/idroid/panel/ProcSample.java tests/host/StabilityTest.java
+           java -cp build/host/java-classes dev.idroid.panel.StabilityTest
++          javac --release 8 -Xlint:all -Xlint:-options -d build/host/java-classes \
++            app/src/dev/idroid/panel/AssetInstall.java tests/host/AssetInstallTest.java
++          java -cp build/host/java-classes dev.idroid.panel.AssetInstallTest
++      - name: Private lock contention and fork reset
++        run: |
++          c++ -std=c++20 -O2 -Wall -Wextra -pthread tests/host/private_lock_test.cpp -o build/host/private_lock_test
++          timeout 20 build/host/private_lock_test
++      - name: Shared allocator host page geometry
++        run: |
++          c++ -std=c++20 -O2 -Wall -Wextra -pthread tests/host/shm_pages_test.cpp kernel/shm.cpp -o build/host/shm_pages_test
++          timeout 30 build/host/shm_pages_test
++      - name: GPU reply synchronization
++        run: |
++          c++ -std=c++20 -O2 -Wall -Wextra -pthread tests/host/gpu_reply_waiter_test.cpp -o build/host/gpu_reply_waiter_test
++          timeout 30 build/host/gpu_reply_waiter_test
++      - name: Panel output ordering and DNS transport
++        run: |
++          javac --release 8 -Xlint:all -Xlint:-options -d build/host/java-classes \
++            app/src/dev/idroid/panel/PanelOutput.java tests/host/PanelOutputTest.java
++          java -cp build/host/java-classes dev.idroid.panel.PanelOutputTest
++          c++ -std=c++20 -O2 -Wall -Wextra -Werror -pthread tests/host/dns_proxy_test.cpp -o build/host/dns_proxy_test
++          timeout 30 build/host/dns_proxy_test
+       - name: DNS queue bounds
+         run: |
+           cc -std=c11 -O2 -Wall -Wextra -pthread tests/host/dns_pending_test.c -o build/host/dns_pending_test
+diff --git a/app/res/values-ru/experimental.xml b/app/res/values-ru/experimental.xml
+new file mode 100644
+index 0000000..995e912
+--- /dev/null
++++ b/app/res/values-ru/experimental.xml
+@@ -0,0 +1,10 @@
++<?xml version="1.0" encoding="utf-8"?>
++<resources>
++    <string name="experimental_title">Экспериментальная совместимость</string>
++    <string name="experimental_renderbox">RenderBox на GPU</string>
++    <string name="experimental_renderbox_warning">Пробует графический процессор вместо штатного обходного решения на CPU. Возможны ошибки отрисовки или вылеты. Можно отключить и восстановить совместимость. Действует при следующем запуске iOS.</string>
++    <string name="experimental_on">Включено (следующая загрузка)</string>
++    <string name="experimental_off">Выключено (следующая загрузка)</string>
++    <string name="gpu_trace_title">Подробное профилирование GPU</string>
++    <string name="gpu_trace_warning">Записывает статистику графических вызовов с дополнительной нагрузкой на CPU. По умолчанию выключено; ошибки шейдеров и замеры CPU/RAM/FPS сохраняются. Действует при следующем запуске.</string>
++</resources>
+diff --git a/app/res/values/strings.xml b/app/res/values/strings.xml
+index 74e6c5b..f0a5dd1 100644
+--- a/app/res/values/strings.xml
++++ b/app/res/values/strings.xml
+@@ -212,4 +212,11 @@
+     <string name="exit_launch">Kernel launch failed</string>
+     <string name="exit_status">Guest exited after %1$d s (status %2$d)\nLast log category (may be unrelated) — %3$s</string>
+     <string-array name="exit_categories"><item>unknown</item><item>guest breakpoint</item><item>panic</item><item>abort</item><item>exit</item></string-array>
++    <string name="experimental_title">Experimental compatibility</string>
++    <string name="experimental_renderbox">RenderBox on GPU</string>
++    <string name="experimental_renderbox_warning">Tries GPU rendering instead of the upstream CPU workaround. Widgets or the UI may render incorrectly or crash. Turn off to restore compatibility. Applies next guest boot.</string>
++    <string name="experimental_on">On (next boot)</string>
++    <string name="experimental_off">Off (next boot)</string>
++    <string name="gpu_trace_title">Detailed GPU profiling</string>
++    <string name="gpu_trace_warning">Records per-call GPU statistics at a CPU cost. Off by default; shader errors and CPU/RAM/FPS monitoring remain enabled. Applies next guest boot.</string>
+ </resources>
+diff --git a/app/src/dev/idroid/panel/AssetInstall.java b/app/src/dev/idroid/panel/AssetInstall.java
+new file mode 100644
+index 0000000..0288aa8
+--- /dev/null
++++ b/app/src/dev/idroid/panel/AssetInstall.java
+@@ -0,0 +1,60 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package dev.idroid.panel;
++
++import java.io.*;
++import java.util.zip.ZipEntry;
++import java.util.zip.ZipFile;
++
++/** Compare and replace bundled files without allocating their entire contents on the Java heap. */
++final class AssetInstall {
++    private static final int BUFFER = 64 * 1024;
++
++    private static int chunk(InputStream in, byte[] buf) throws IOException {
++        int n = 0;
++        while (n < buf.length) {
++            int got = in.read(buf, n, buf.length - n);
++            if (got < 0) break;
++            if (got == 0) { // progress even with a nonconforming stream
++                int b = in.read();
++                if (b < 0) break;
++                buf[n++] = (byte)b;
++            } else n += got;
++        }
++        return n;
++    }
++
++    static boolean same(InputStream a, InputStream b) throws IOException {
++        byte[] left = new byte[BUFFER], right = new byte[BUFFER];
++        for (;;) {
++            int n = chunk(a, left), m = chunk(b, right);
++            if (n != m) return false;
++            for (int i = 0; i < n; i++) if (left[i] != right[i]) return false;
++            if (n < left.length) return true;
++        }
++    }
++
++    /** Caller validates the destination's canonical path and creates its parent directory. */
++    static boolean replace(ZipFile apk, ZipEntry entry, File dst, boolean executable) throws IOException {
++        if (dst.isFile() && dst.length() == entry.getSize()) {
++            try (InputStream a = apk.getInputStream(entry); InputStream b = new FileInputStream(dst)) {
++                if (same(a, b)) return false;
++            }
++        }
++        File fresh = File.createTempFile(".idroid-asset-", ".tmp", dst.getParentFile());
++        try {
++            try (InputStream in = apk.getInputStream(entry); OutputStream out = new FileOutputStream(fresh)) {
++                byte[] buf = new byte[BUFFER];
++                int n;
++                while ((n = chunk(in, buf)) > 0) out.write(buf, 0, n);
++            }
++            if (entry.getSize() >= 0 && fresh.length() != entry.getSize()) throw new IOException("short asset: " + entry.getName());
++            // Keep guest-readable system-file permissions inside the private Android sandbox.
++            if (!fresh.setReadable(true, false)) throw new IOException("cannot mark readable: " + dst);
++            if (executable && !fresh.setExecutable(true, false)) throw new IOException("cannot mark executable: " + dst);
++            if (!fresh.renameTo(dst)) throw new IOException("cannot put " + dst + " in place");
++            return true;
++        } finally {
++            if (fresh.exists()) fresh.delete();
++        }
++    }
++}
+diff --git a/app/src/dev/idroid/panel/CameraLink.java b/app/src/dev/idroid/panel/CameraLink.java
+index 7362158..0f0b923 100644
+--- a/app/src/dev/idroid/panel/CameraLink.java
++++ b/app/src/dev/idroid/panel/CameraLink.java
+@@ -34,6 +34,7 @@ import java.util.ArrayList;
+ import java.util.List;
+ import java.util.concurrent.CountDownLatch;
+ import java.util.concurrent.TimeUnit;
++import java.util.concurrent.Semaphore;
+ import org.json.JSONObject;
+ import org.json.JSONException;
+ 
+@@ -59,6 +60,7 @@ final class CameraLink implements Closeable {
+     private LocalServerSocket listener;
+     private volatile Client current;
+     private volatile boolean closed;
++    private final Semaphore peerSlots = new Semaphore(8);
+     private Client activeClient;
+     private CameraDevice camera;
+     private ImageReader reader;
+@@ -90,9 +92,23 @@ final class CameraLink implements Closeable {
+                     try { peer.close(); } catch (IOException ignored) {}
+                     break;
+                 }
+-                new Thread(() -> handleClient(peer), "camera-peer").start();
++                if (!peerSlots.tryAcquire()) {
++                    try { peer.close(); } catch (IOException ignored) {}
++                    continue;
++                }
++                try {
++                    new Thread(() -> {
++                        try { handleClient(peer); }
++                        finally { peerSlots.release(); }
++                    }, "camera-peer").start();
++                } catch (RuntimeException | Error e) {
++                    peerSlots.release();
++                    try { peer.close(); } catch (IOException ignored) {}
++                    throw e;
++                }
+             } catch (IOException e) {
+                 if (!closed) Log.w("iDroidCamera", "Capture listener closed", e);
++                break; // an invalid listening socket must not cause a busy loop
+             }
+         }
+     }
+@@ -145,7 +161,7 @@ final class CameraLink implements Closeable {
+     }
+ 
+     private void open(Client client) {
+-        if (closed || current != client) return;
++        if (closed || current != client || activeClient == client) return;
+         releaseCamera();
+         activeClient = client;
+         CameraManager manager = activity.getSystemService(CameraManager.class);
+diff --git a/app/src/dev/idroid/panel/ExperimentalFeatures.java b/app/src/dev/idroid/panel/ExperimentalFeatures.java
+new file mode 100644
+index 0000000..5b79188
+--- /dev/null
++++ b/app/src/dev/idroid/panel/ExperimentalFeatures.java
+@@ -0,0 +1,15 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package dev.idroid.panel;
++
++import android.content.Context;
++
++final class ExperimentalFeatures {
++    static final String RENDERBOX = "experimental_renderbox_gpu";
++    static final String GPU_TRACE = "detailed_gpu_trace";
++    static boolean enabled(Context c, String key) {
++        return c.getSharedPreferences("panel", Context.MODE_PRIVATE).getBoolean(key, false);
++    }
++    static void set(Context c, String key, boolean value) {
++        c.getSharedPreferences("panel", Context.MODE_PRIVATE).edit().putBoolean(key, value).apply();
++    }
++}
+diff --git a/app/src/dev/idroid/panel/Gpu.java b/app/src/dev/idroid/panel/Gpu.java
+index 1469f8a..3aa0af0 100644
+--- a/app/src/dev/idroid/panel/Gpu.java
++++ b/app/src/dev/idroid/panel/Gpu.java
+@@ -115,13 +115,14 @@ final class Gpu {
+                 // The frames go to this app's window through the relay the package carries for a
+                 // host of another user (the development boot's): for this one it only connects.
+                 // For debugging, a file gpu-host.args beside the root, one argument a line: the
+-                // host's options in place of -v (--trace: a line for each command buffer), after
++                // host's options in place of the selected diagnostics (--trace: a line per command buffer), after
+                 // the driver's, so that they can change them.
+                 List<String> cmd = new ArrayList<>();
+                 cmd.add(host.getPath());
+                 cmd.addAll(driver(c, turnip));
+                 List<String> flags = Kernel.lines(new File(home, "gpu-host.args"));
+-                if (flags.isEmpty()) cmd.add("-v"); else cmd.addAll(flags);
++                if (!flags.isEmpty()) cmd.addAll(flags);
++                else if (ExperimentalFeatures.enabled(c, ExperimentalFeatures.GPU_TRACE)) cmd.add("-v");
+                 // The pictures are the guest's panel (--mode): the app lays the panel out by
+                 // them, and the identity says what the guest was told to draw. A watch's stay the
+                 // iPhone's, as its case is sized from the watch's own (PanelView, WatchCase).
+@@ -374,8 +375,9 @@ final class Gpu {
+             Collections.addAll(o, "--guest-env", "CA_DISABLE_PRECOMPILED_PIPELINES=1",
+                     "--guest-env", "CA_DISABLE_COMPRESSED_CG_IMAGES=1");
+         }
+-        Collections.addAll(o, "--guest-env", "RB_DISABLE_GPU=1",
+-                "--guest-env", "CA_DISABLE_COMPUTE_BLUR=1",
++        if (!Device.current(c).ios() || !ExperimentalFeatures.enabled(c, ExperimentalFeatures.RENDERBOX))
++            Collections.addAll(o, "--guest-env", "RB_DISABLE_GPU=1");
++        Collections.addAll(o, "--guest-env", "CA_DISABLE_COMPUTE_BLUR=1",
+                 "--guest-env", "CA_DISABLE_BACKDROP_COMPUTE=1");
+         // iOS draws as often as this screen refreshes, up to the rate the system allows.
+         // The fastest advertised mode can be above that (a 165 Hz mode on a panel capped
+@@ -428,34 +430,12 @@ final class Gpu {
+                 File f = new File(to, e.getName().substring(from.length()));
+                 if (!f.getCanonicalPath().startsWith(to.getCanonicalPath() + File.separator)) continue;
+                 f.getParentFile().mkdirs();
+-                try (InputStream in = apk.getInputStream(e)) {
+-                    byte[] bytes = readAll(in);
+-                    if (f.exists() && f.length() == bytes.length && java.util.Arrays.equals(bytes, readAll(f))) continue;
+-                    // A new file, not the old one written over: a process that has it mapped keeps its own.
+-                    File fresh = new File(f.getPath() + ".new");
+-                    try (OutputStream out = new FileOutputStream(fresh)) {
+-                        out.write(bytes);
+-                    }
+-                    if (!fresh.renameTo(f)) throw new IOException("cannot put " + f + " in place");
+-                }
++                AssetInstall.replace(apk, e, f, false);
+             }
+         }
+         return any;
+     }
+ 
+-    private static byte[] readAll(InputStream in) throws IOException {
+-        java.io.ByteArrayOutputStream all = new java.io.ByteArrayOutputStream();
+-        byte[] buf = new byte[65536];
+-        for (int n; (n = in.read(buf)) > 0; ) all.write(buf, 0, n);
+-        return all.toByteArray();
+-    }
+-
+-    private static byte[] readAll(File f) throws IOException {
+-        try (InputStream in = new java.io.FileInputStream(f)) {
+-            return readAll(in);
+-        }
+-    }
+-
+     /** Whether `log`, from byte `from` on (its first 64 KiB of that), says `what`. */
+     private static boolean says(File log, long from, String what) {
+         try (RandomAccessFile r = new RandomAccessFile(log, "r")) {
+diff --git a/app/src/dev/idroid/panel/GuestFiles.java b/app/src/dev/idroid/panel/GuestFiles.java
+index 5733a7e..4e67c9c 100644
+--- a/app/src/dev/idroid/panel/GuestFiles.java
++++ b/app/src/dev/idroid/panel/GuestFiles.java
+@@ -11,7 +11,6 @@ import java.io.FileInputStream;
+ import java.io.FileOutputStream;
+ import java.io.IOException;
+ import java.io.InputStream;
+-import java.io.OutputStream;
+ import java.util.Arrays;
+ import java.util.Enumeration;
+ import java.util.zip.ZipEntry;
+@@ -212,18 +211,7 @@ final class GuestFiles {
+                 File f = new File(to, e.getName().substring(prefix.length()));
+                 if (!f.getCanonicalPath().startsWith(to.getCanonicalPath() + File.separator)) continue;
+                 f.getParentFile().mkdirs();
+-                byte[] bytes;
+-                try (InputStream in = apk.getInputStream(e)) {
+-                    bytes = readAll(in);
+-                }
+-                if (f.exists() && f.length() == bytes.length && Arrays.equals(bytes, readAll(f))) continue;
+-                // A new file, not the old one written over: a process that has it mapped keeps its own.
+-                File fresh = new File(f.getPath() + ".new");
+-                try (OutputStream out = new FileOutputStream(fresh)) {
+-                    out.write(bytes);
+-                }
+-                if (!fresh.renameTo(f)) throw new IOException("cannot put " + f + " in place");
+-                f.setExecutable(true, false);
++                AssetInstall.replace(apk, e, f, true);
+             }
+         } catch (IOException e) {
+             Log.w(TAG, "cannot install " + prefix, e);
+diff --git a/app/src/dev/idroid/panel/PanelLink.java b/app/src/dev/idroid/panel/PanelLink.java
+index caeaa88..3739990 100644
+--- a/app/src/dev/idroid/panel/PanelLink.java
++++ b/app/src/dev/idroid/panel/PanelLink.java
+@@ -9,7 +9,6 @@ import java.net.InetSocketAddress;
+ import java.net.Socket;
+ import java.nio.ByteBuffer;
+ import java.nio.ByteOrder;
+-import java.util.concurrent.LinkedBlockingQueue;
+ 
+ /**
+  * The client end of ikernel's panel link (kernel/hostlink.h): frames, the panel's power
+@@ -50,7 +49,7 @@ final class PanelLink {
+     private final Listener listener;
+     private final android.content.Context context;
+     private MotionSensors sensors;
+-    private final LinkedBlockingQueue<byte[]> outgoing = new LinkedBlockingQueue<>();
++    private final PanelOutput<Socket> outgoing = new PanelOutput<>();
+     private volatile boolean running = true;
+     private boolean started;
+     private int port = PORT;
+@@ -160,7 +159,7 @@ final class PanelLink {
+     }
+ 
+     private void send(ByteBuffer packet) {
+-        if (socket != null) outgoing.offer(packet.array());
++        outgoing.offer(socket, packet.array());
+     }
+ 
+     private void readLoop() {
+@@ -173,7 +172,7 @@ final class PanelLink {
+                 s.setTcpNoDelay(true);
+                 synchronized (this) {  // a new server has no time for the touches yet
+                     if (!running) break;
+-                    outgoing.clear();
++                    outgoing.reset(s);
+                     touchTime = 0;
+                     socket = s;
+                 }
+@@ -208,6 +207,7 @@ final class PanelLink {
+                 sensors.off();
+                 synchronized (this) {
+                     socket = null;
++                    outgoing.reset(null);
+                 }
+                 if (notified) listener.onConnection(this, false);
+             }
+@@ -222,16 +222,19 @@ final class PanelLink {
+     private void writeLoop() {
+         while (running) {
+             try {
+-                byte[] packet = outgoing.take();
+-                Socket s = socket;
+-                if (s == null) continue;
+-                OutputStream out = s.getOutputStream();
+-                out.write(packet);
+-                out.flush();
++                PanelOutput.Batch<Socket> batch = outgoing.take();
++                if (batch.owner != socket) continue;
++                try {
++                    OutputStream out = batch.owner.getOutputStream();
++                    out.write(batch.bytes);
++                    out.flush();
++                } catch (IOException e) {
++                    // A half-broken connection might leave the reader blocked forever.
++                    // Close this batch's socket, never the replacement session.
++                    try { batch.owner.close(); } catch (IOException ignored) { }
++                }
+             } catch (InterruptedException e) {
+                 return;
+-            } catch (IOException e) {
+-                // The reader notices the broken connection and reconnects.
+             }
+         }
+     }
+diff --git a/app/src/dev/idroid/panel/PanelOutput.java b/app/src/dev/idroid/panel/PanelOutput.java
+new file mode 100644
+index 0000000..7b0c8b4
+--- /dev/null
++++ b/app/src/dev/idroid/panel/PanelOutput.java
+@@ -0,0 +1,44 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package dev.idroid.panel;
++
++import java.util.ArrayDeque;
++
++/** Batches only already queued messages; no waiting to fill a batch or dropping events.
++ * A reconnect atomically discards the old session's pending messages. */
++final class PanelOutput<T> {
++    private final ArrayDeque<byte[]> queue = new ArrayDeque<>();
++    private T owner;
++    static final class Batch<T> {
++        final T owner;
++        final byte[] bytes;
++        Batch(T owner, byte[] bytes) { this.owner = owner; this.bytes = bytes; }
++    }
++    synchronized void reset(T next) {
++        owner = next;
++        queue.clear();
++    }
++    synchronized int size() { return queue.size(); }
++    synchronized void offer(T from, byte[] packet) {
++        if (from == null || from != owner) return;
++        queue.addLast(packet);
++        notifyAll();
++    }
++    synchronized Batch<T> take() throws InterruptedException {
++        while (queue.isEmpty()) wait();
++        int count = 0, bytes = 0;
++        for (byte[] p : queue) {
++            if (count == 64) break;
++            ++count;
++            bytes += p.length;
++        }
++        if (count == 1) return new Batch<>(owner, queue.removeFirst());
++        byte[] combined = new byte[bytes];
++        int at = 0;
++        for (int i = 0; i < count; ++i) {
++            byte[] p = queue.removeFirst();
++            System.arraycopy(p, 0, combined, at, p.length);
++            at += p.length;
++        }
++        return new Batch<>(owner, combined);
++    }
++}
+diff --git a/app/src/dev/idroid/panel/SettingsActivity.java b/app/src/dev/idroid/panel/SettingsActivity.java
+index 8397a5f..5f0c701 100644
+--- a/app/src/dev/idroid/panel/SettingsActivity.java
++++ b/app/src/dev/idroid/panel/SettingsActivity.java
+@@ -219,6 +219,13 @@ public final class SettingsActivity extends Activity {
+             row(group(null), getString(R.string.settings_turnip_mode),
+                     getString(R.string.settings_turnip_detail, getString(mode.label)), v -> chooseTurnipMode(mode));
+         }
++        if (current.ios()) {
++            LinearLayout experimental = group(getString(R.string.experimental_title));
++            experimentalRow(experimental, ExperimentalFeatures.RENDERBOX, R.string.experimental_renderbox,
++                    R.string.experimental_renderbox_warning);
++        }
++        experimentalRow(group(null), ExperimentalFeatures.GPU_TRACE, R.string.gpu_trace_title,
++                R.string.gpu_trace_warning);
+         g = group(null);
+         if (Device.current(this) == Device.PHONE)
+             row(g, getString(R.string.clip_title), getString(R.string.clip_detail), v -> GuestClipboard.menu(this));
+@@ -276,6 +283,19 @@ public final class SettingsActivity extends Activity {
+                 .show();
+     }
+ 
++    private void experimentalRow(LinearLayout group, String key, int title, int warning) {
++        boolean on = ExperimentalFeatures.enabled(this, key);
++        row(group, getString(title), getString(on ? R.string.experimental_on : R.string.experimental_off),
++                v -> {
++                    if (on) { ExperimentalFeatures.set(this, key, false); render(); }
++                    else new android.app.AlertDialog.Builder(this).setTitle(title).setMessage(warning)
++                            .setPositiveButton(android.R.string.ok, (d, w) -> {
++                                ExperimentalFeatures.set(this, key, true); render();
++                                android.widget.Toast.makeText(this, R.string.phone_next_boot, android.widget.Toast.LENGTH_LONG).show();
++                            }).setNegativeButton(android.R.string.cancel, null).show();
++                });
++    }
++
+     private void chooseGpuDriver() {
+         String[] values = {"auto", "system", "turnip"};
+         String[] labels = {getString(R.string.gpu_driver_auto), getString(R.string.gpu_driver_system), getString(R.string.gpu_driver_turnip)};
+diff --git a/experiments/cache-vulkan-image-queries.py b/experiments/cache-vulkan-image-queries.py
+new file mode 100644
+index 0000000..79bb506
+--- /dev/null
++++ b/experiments/cache-vulkan-image-queries.py
+@@ -0,0 +1,213 @@
++#!/usr/bin/env python3
++# SPDX-License-Identifier: GPL-3.0-or-later
++"""Experimental Metal2Vulkan device capability cache. Run on a prepared upstream tree.
++The same cache is now in patch 0037; this script is a reproducer for older trees.
++"""
++import argparse
++from pathlib import Path
++
++IMPLEMENTATION = r'''// iDroid: cache immutable per-device capabilities, not texture allocations.
++// A known, fully represented pNext chain can be keyed by value; unknown chains always go
++// straight to the Vulkan driver. No capability bits or formats are synthesized.
++#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
++struct IdroidImageQueryKey {
++    format: i32,
++    ty: i32,
++    tiling: i32,
++    usage: u32,
++    flags: u32,
++    format_count: u32,
++    views: [i32; 16],
++}
++
++impl IdroidImageQueryKey {
++    // SAFETY: info and its pNext chain must be valid for the Vulkan query, as at its call.
++    unsafe fn of(info: &vk::PhysicalDeviceImageFormatInfo2<'_>) -> Option<Self> {
++        let mut key = Self {
++            format: info.format.as_raw(),
++            ty: info.ty.as_raw(),
++            tiling: info.tiling.as_raw(),
++            usage: info.usage.as_raw(),
++            flags: info.flags.as_raw(),
++            format_count: u32::MAX, // distinguish absent list from explicitly empty list
++            views: [0; 16],
++        };
++        if !info.p_next.is_null() {
++            // SAFETY: every valid Vulkan input chain begins with its structure type.
++            let ty = unsafe { *info.p_next.cast::<vk::StructureType>() };
++            if ty != vk::StructureType::IMAGE_FORMAT_LIST_CREATE_INFO {
++                return None;
++            }
++            // SAFETY: this is the structure identified by the tag above.
++            let list = unsafe { &*info.p_next.cast::<vk::ImageFormatListCreateInfo<'_>>() };
++            let n = list.view_format_count as usize;
++            if !list.p_next.is_null() || n > key.views.len() {
++                return None;
++            }
++            if n != 0 {
++                if list.p_view_formats.is_null() {
++                    return None;
++                }
++                // SAFETY: valid Vulkan list has this many live format entries.
++                let views = unsafe { std::slice::from_raw_parts(list.p_view_formats, n) };
++                for (out, format) in key.views.iter_mut().zip(views) {
++                    *out = format.as_raw();
++                }
++            }
++            key.format_count = list.view_format_count;
++        }
++        Some(key)
++    }
++}
++
++#[derive(Default)]
++struct IdroidImageQueryCache {
++    entries: Mutex<HashMap<IdroidImageQueryKey, Option<vk::ImageFormatProperties>>>,
++}
++
++impl IdroidImageQueryCache {
++    // SAFETY: same input lifetime/validity contract as IdroidImageQueryKey::of.
++    unsafe fn query(
++        &self,
++        info: &vk::PhysicalDeviceImageFormatInfo2<'_>,
++        driver: impl FnOnce() -> Result<vk::ImageFormatProperties, vk::Result>,
++    ) -> Option<vk::ImageFormatProperties> {
++        let key = unsafe { IdroidImageQueryKey::of(info) };
++        if let Some(key) = key {
++            let entries = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
++            if let Some(answer) = entries.get(&key) {
++                return *answer;
++            }
++        }
++        // Do not hold the cache lock while the driver runs. Concurrent cold misses may query
++        // twice; unrelated texture creation is never serialized behind a driver call.
++        let result = driver();
++        let answer = match result {
++            Ok(properties) => Some(properties),
++            Err(vk::Result::ERROR_FORMAT_NOT_SUPPORTED) => None,
++            Err(_) => return None, // transient failures must not become permanent capabilities
++        };
++        if let Some(key) = key {
++            let mut entries = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
++            if entries.len() < 4096 {
++                entries.entry(key).or_insert(answer);
++            }
++        }
++        answer
++    }
++}
++
++#[cfg(test)]
++mod idroid_image_query_tests {
++    use super::*;
++    use std::cell::Cell;
++
++    #[test]
++    fn identical_queries_hit_and_flags_and_lists_are_distinct() {
++        let cache = IdroidImageQueryCache::default();
++        let calls = Cell::new(0);
++        let driver = || {
++            calls.set(calls.get() + 1);
++            Ok(vk::ImageFormatProperties::default())
++        };
++        let a = [vk::Format::R8_UNORM, vk::Format::R8_UINT];
++        let b = [vk::Format::R8_UNORM, vk::Format::R8_SINT];
++        let mut list_a = vk::ImageFormatListCreateInfo::default().view_formats(&a);
++        let mut list_b = vk::ImageFormatListCreateInfo::default().view_formats(&b);
++        let info = vk::PhysicalDeviceImageFormatInfo2::default()
++            .format(vk::Format::R8_UNORM).ty(vk::ImageType::TYPE_2D)
++            .tiling(vk::ImageTiling::OPTIMAL).usage(vk::ImageUsageFlags::SAMPLED)
++            .flags(vk::ImageCreateFlags::MUTABLE_FORMAT);
++        // SAFETY: all structures and the two backing arrays live through each call.
++        unsafe {
++            let first = info.push_next(&mut list_a);
++            for _ in 0..30000 { assert!(cache.query(&first, driver).is_some()); }
++            assert_eq!(calls.get(), 1);
++            let second = info.push_next(&mut list_b);
++            assert!(cache.query(&second, driver).is_some());
++            assert!(cache.query(&second.usage(vk::ImageUsageFlags::STORAGE), driver).is_some());
++            assert!(cache.query(&info, driver).is_some());
++        }
++        assert_eq!(calls.get(), 4);
++    }
++
++    #[test]
++    fn definitive_unsupported_is_cached_but_transient_errors_are_not() {
++        let cache = IdroidImageQueryCache::default();
++        let calls = Cell::new(0);
++        let info = vk::PhysicalDeviceImageFormatInfo2::default();
++        unsafe {
++            for _ in 0..2 {
++                assert!(cache.query(&info, || {calls.set(calls.get()+1); Err(vk::Result::ERROR_OUT_OF_HOST_MEMORY)}).is_none());
++            }
++            for _ in 0..2 {
++                assert!(cache.query(&info, || {calls.set(calls.get()+1); Err(vk::Result::ERROR_FORMAT_NOT_SUPPORTED)}).is_none());
++            }
++        }
++        assert_eq!(calls.get(), 3);
++    }
++
++    #[test]
++    fn unknown_chain_bypasses_cache() {
++        let cache = IdroidImageQueryCache::default();
++        let calls = Cell::new(0);
++        let mut external = vk::PhysicalDeviceExternalImageFormatInfo::default();
++        let info = vk::PhysicalDeviceImageFormatInfo2::default().push_next(&mut external);
++        unsafe {
++            for _ in 0..2 {
++                assert!(cache.query(&info, || {calls.set(calls.get()+1); Ok(vk::ImageFormatProperties::default())}).is_some());
++            }
++        }
++        assert_eq!(calls.get(), 2);
++    }
++}
++
++'''
++OLD = '''        let mut properties = vk::ImageFormatProperties2::default();
++        // SAFETY: the physical device is the instance's, which is Vulkan 1.3.
++        unsafe {
++            self.instance
++                .vk()
++                .get_physical_device_image_format_properties2(self.physical, info, &mut properties)
++        }
++        .ok()
++        .map(|()| properties.image_format_properties)'''
++NEW = '''        // SAFETY: callers construct a valid Vulkan info and keep its chain live for this call.
++        unsafe {
++            self.idroid_image_queries.query(info, || {
++                let mut properties = vk::ImageFormatProperties2::default();
++                self.instance
++                    .vk()
++                    .get_physical_device_image_format_properties2(self.physical, info, &mut properties)
++                    .map(|()| properties.image_format_properties)
++            })
++        }'''
++
++
++def patch(text):
++    if 'struct IdroidImageQueryCache' in text:
++        raise ValueError('cache already applied')
++    changes = [
++        ('pub(crate) struct Core {\n', 'pub(crate) struct Core {\n    idroid_image_queries: IdroidImageQueryCache,\n'),
++        ('        let core = Arc::new(Core {\n', '        let core = Arc::new(Core {\n            idroid_image_queries: IdroidImageQueryCache::default(),\n'),
++        (OLD, NEW),
++    ]
++    for old, new in changes:
++        if text.count(old) != 1:
++            raise ValueError('upstream anchor not unique: ' + old[:80])
++        text = text.replace(old, new, 1)
++    return text + '\n' + IMPLEMENTATION
++
++
++def main():
++    parser = argparse.ArgumentParser(description=__doc__)
++    parser.add_argument('source', type=Path, help='metal2vulkan source root')
++    args = parser.parse_args()
++    path = args.source / 'crates/metal2vulkan-runtime/src/device.rs'
++    data = patch(path.read_text())
++    path.write_text(data)
++    print('Applied experimental per-device Vulkan format-query cache to', path)
++
++
++if __name__ == '__main__':
++    main()
+diff --git a/gpu/host/gpu-host.cpp b/gpu/host/gpu-host.cpp
+index 12490e2..ccd65bc 100644
+--- a/gpu/host/gpu-host.cpp
++++ b/gpu/host/gpu-host.cpp
+@@ -91,6 +91,7 @@
+ 
+ #include "display_out.hpp"
+ #include "frame_hint.hpp"
++#include "reply_waiter.hpp"
+ 
+ // SIGUSR2: every thread's frames (module + offset), for a call that never comes back from the
+ // library or the driver. Each thread writes its own, one at a time.
+@@ -767,12 +768,7 @@ class Host {
+   }
+ 
+  private:
+-  struct Waiter {
+-    uint32_t type;
+-    std::vector<uint8_t> reply;
+-    bool done;
+-    uint32_t sent_type = 0;  // the message's, for the dump
+-  };
++  using Waiter = GpuReplyWaiter;
+ 
+   using SizeDescKey = std::array<uint8_t, sizeof(RgfxTextureDescriptor)>;
+   struct SizeDescHash {
+@@ -937,11 +933,7 @@ class Host {
+           if (h.type == RGFX_EVT_COMPLETE && present_answered(h.seqno, status_of(bytes))) continue;
+           std::lock_guard<std::mutex> hold(lock_);
+           auto it = waiters_.find(h.seqno);
+-          if (it != waiters_.end() && it->second.type == h.type) {
+-            it->second.reply = std::move(bytes);
+-            it->second.done = true;
+-            replies_changed_.notify_all();
+-          }
++          if (it != waiters_.end()) it->second.complete(h.type, std::move(bytes));
+         }
+         arm_control();
+         if (load64(ring0_complete() + kProducer) == consumed_) break;
+@@ -1045,7 +1037,7 @@ class Host {
+       produced_ += message.size();
+       if (reply_type != 0) {
+         std::lock_guard<std::mutex> hold(lock_);
+-        waiters_[seqno] = Waiter{reply_type, {}, false, h.type};
++        waiters_.try_emplace(seqno, reply_type, h.type);
+       }
+       store64(ring0_submit() + kProducer, produced_);
+       __atomic_thread_fence(__ATOMIC_SEQ_CST);
+@@ -1055,19 +1047,22 @@ class Host {
+     if (reply_type == 0) return kIOReturnSuccess;
+     std::unique_lock<std::mutex> hold(lock_);
+     int32_t r = kIOReturnSuccess;
+-    while (!waiters_[seqno].done) {
+-      replies_changed_.wait_for(hold, std::chrono::milliseconds(200));
+-      if (waiters_[seqno].done) break;
++    // std::map nodes remain stable: only this thread erases its own sequence.
++    auto entry = waiters_.find(seqno);
++    Waiter& waiter = entry->second;
++    while (!waiter.done) {
++      waiter.changed.wait_for(hold, std::chrono::milliseconds(200));
++      if (waiter.done) break;
+       hold.unlock();  // (the caller's question may post)
+       const bool is_gone = gone();
+       hold.lock();
+-      if (is_gone && !waiters_[seqno].done) {
++      if (is_gone && !waiter.done) {
+         r = kIOReturnAborted;
+         break;
+       }
+     }
+-    if (r == kIOReturnSuccess && reply) *reply = std::move(waiters_[seqno].reply);
+-    waiters_.erase(seqno);
++    if (r == kIOReturnSuccess && reply) *reply = std::move(waiter.reply);
++    waiters_.erase(entry);
+     return r;
+   }
+   int32_t post(std::vector<uint8_t> message, uint32_t reply_type = 0, std::vector<uint8_t>* reply = nullptr) {
+@@ -1235,7 +1230,8 @@ class Host {
+         c->closed = true;
+         closer = true;
+         c->wakes_changed.notify_all();
+-        replies_changed_.notify_all();
++        // Disconnect is rare; wake all so their existing gone() checks run promptly.
++        for (auto& [seq, waiter] : waiters_) waiter.changed.notify_one();
+         // Its calls in flight leave first: each sees the close at its next look.
+         c->wakes_changed.wait(hold, [&] { return c->calls == 0; });
+       }
+@@ -1362,27 +1358,45 @@ class Host {
+         g_verbose
+             ? std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - began).count()
+             : 0;
+-    std::lock_guard<std::mutex> hold(lock_);
+-    if (--c.calls == 0 && c.closed) c.wakes_changed.notify_all();
+-    if (g_verbose) note_call(c, rq.op, rq.selector, took);
++    CallReport report;
++    {
++      std::lock_guard<std::mutex> hold(lock_);
++      if (g_verbose) note_call(c, rq.op, rq.selector, took, report);
++      if (--c.calls == 0 && c.closed) c.wakes_changed.notify_all();
++    }
++    if (!report.calls.empty()) report_calls(report);
+     return r;
+   }
+ 
+-  // -v: once a second while a client calls, its calls by operation and selector: how many, and
+-  // how long they took here in all (lock_ held). The wait for completions is listed apart and is
+-  // in neither sum: it is the process's completion thread asleep until its next completion, which
+-  // fills every second, with the screen still or at its full rate.
+-  void note_call(Client& c, uint32_t op, uint32_t selector, uint64_t micros) {
++  // Snapshot under lock_; format and write logs without blocking other clients on stderr.
++  struct CallReport {
++    std::string name;
++    std::map<uint64_t, std::pair<uint64_t, uint64_t>> calls;
++    std::map<uint32_t, uint64_t> submits;
++    uint64_t refusals = 0;
++    double seconds = 0;
++  };
++
++  void note_call(Client& c, uint32_t op, uint32_t selector, uint64_t micros, CallReport& report) {
+     const auto now = std::chrono::steady_clock::now();
+     if (c.calls_noted.empty()) c.calls_since = now;
+     auto& one = c.calls_noted[(uint64_t{op} << 32) | selector];
+     one.first++;
+     one.second += micros;
+     if (now - c.calls_since < std::chrono::seconds(1)) return;
++    report.name = c.name;
++    report.seconds = std::chrono::duration<double>(now - c.calls_since).count();
++    report.calls.swap(c.calls_noted);
++    report.submits.swap(c.submits_noted);
++    report.refusals = c.refusal_cache_hits;
++    c.refusal_cache_hits = 0;
++  }
++
++  static void report_calls(const CallReport& report) {
+     constexpr uint64_t kAsleep = (uint64_t{gpulink::kMethod} << 32) | kRgfxAccelMethodWaitCompletions;
+     std::string all, asleep;
+     uint64_t count = 0, sum = 0;
+-    for (const auto& [key, v] : c.calls_noted) {
++    for (const auto& [key, v] : report.calls) {
+       char text[80];
+       snprintf(text, sizeof text, " %u/%#x:%llux%.1fms", static_cast<unsigned>(key >> 32),
+                static_cast<unsigned>(key & 0xffffffff), (unsigned long long)v.first, v.second / 1e3);
+@@ -1393,18 +1407,13 @@ class Host {
+       all += text;
+       count += v.first, sum += v.second;
+     }
+-    if (!c.submits_noted.empty()) all += "; submits by type";
+-    for (const auto& [type, n] : c.submits_noted) all += " " + std::to_string(type) + ":" + std::to_string(n);
+-    c.submits_noted.clear();
+-    if (c.refusal_cache_hits) {
+-      all += "; refusal cache hits " + std::to_string(c.refusal_cache_hits);
+-      c.refusal_cache_hits = 0;
+-    }
++    if (!report.submits.empty()) all += "; submits by type";
++    for (const auto& [type, n] : report.submits) all += " " + std::to_string(type) + ":" + std::to_string(n);
++    if (report.refusals) all += "; refusal cache hits " + std::to_string(report.refusals);
+     if (!all.empty() && !asleep.empty()) all += ";";
+     all += asleep;
+-    say("calls: %s: %llu in %.2f s, %.1f ms here;%s", c.name.c_str(), (unsigned long long)count,
+-        std::chrono::duration<double>(now - c.calls_since).count(), sum / 1e3, all.c_str());
+-    c.calls_noted.clear();
++    say("calls: %s: %llu in %.2f s, %.1f ms here;%s", report.name.c_str(), (unsigned long long)count,
++        report.seconds, sum / 1e3, all.c_str());
+   }
+ 
+   int32_t dispatch(Client& c, int fd, const gpulink::Request& rq, const uint8_t* struct_in,
+@@ -3110,7 +3119,6 @@ class Host {
+   uint64_t seqno_ = 0;
+ 
+   std::mutex lock_;  // all below, and every Client
+-  std::condition_variable replies_changed_;  // waiters_
+   std::condition_variable queues_changed_;   // Queue completion / teardown (surface_lock)
+   std::condition_variable events_changed_;   // events_ (display_wait)
+   std::map<uint64_t, Waiter> waiters_;
+diff --git a/gpu/host/reply_waiter.hpp b/gpu/host/reply_waiter.hpp
+new file mode 100644
+index 0000000..013c617
+--- /dev/null
++++ b/gpu/host/reply_waiter.hpp
+@@ -0,0 +1,26 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++#pragma once
++#include <condition_variable>
++#include <cstdint>
++#include <vector>
++#include <utility>
++
++namespace idroid {
++// All fields and notifications are protected by the host's existing mutex.
++// A reply belongs to exactly one outstanding sequence, not every waiting thread.
++struct GpuReplyWaiter {
++  const uint32_t type;
++  const uint32_t sent_type;
++  std::vector<uint8_t> reply;
++  bool done = false;
++  std::condition_variable changed;
++  GpuReplyWaiter(uint32_t type, uint32_t sent_type) : type(type), sent_type(sent_type) {}
++  bool complete(uint32_t actual_type, std::vector<uint8_t>&& bytes) {
++    if (actual_type != type || done) return false;
++    reply = std::move(bytes);
++    done = true;
++    changed.notify_one();
++    return true;
++  }
++};
++}
+diff --git a/gpu/patches/metal2vulkan/0037-Cache-Vulkan-image-format-capability-queries.patch b/gpu/patches/metal2vulkan/0037-Cache-Vulkan-image-format-capability-queries.patch
+new file mode 100644
+index 0000000..850a293
+--- /dev/null
++++ b/gpu/patches/metal2vulkan/0037-Cache-Vulkan-image-format-capability-queries.patch
+@@ -0,0 +1,213 @@
++From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
++From: iDroid <idroid@localhost>
++Date: Sat, 12 Dec 2026 14:00:00 +0000
++Subject: [PATCH] Cache Vulkan image format capability queries
++
++---
++ crates/metal2vulkan-runtime/src/device.rs | 174 +++++++++++++++++++++-
++ 1 file changed, 167 insertions(+), 7 deletions(-)
++
++diff --git a/crates/metal2vulkan-runtime/src/device.rs b/crates/metal2vulkan-runtime/src/device.rs
++--- a/crates/metal2vulkan-runtime/src/device.rs
+++++ b/crates/metal2vulkan-runtime/src/device.rs
++@@ -247,6 +247,7 @@
++ /// The device itself: what the runtime's threads, every block and every object a command buffer
++ /// keeps hold.
++ pub(crate) struct Core {
+++    idroid_image_queries: IdroidImageQueryCache,
++     pub(crate) instance: Instance,
++     pub(crate) physical: vk::PhysicalDevice,
++     pub(crate) device: ash::Device,
++@@ -1014,6 +1015,7 @@ pub(crate) struct Core {
++         let reaper = Reaper::new(counters.clone());
++         let live = instance.teardowns().live();
++         let core = Arc::new(Core {
+++            idroid_image_queries: IdroidImageQueryCache::default(),
++             instance,
++             physical: raw,
++             device,
++@@ -2032,15 +2034,16 @@ pub(crate) struct Core {
++         {
++             return None;
++         }
++-        let mut properties = vk::ImageFormatProperties2::default();
++-        // SAFETY: the physical device is the instance's, which is Vulkan 1.3.
+++        // SAFETY: callers construct a valid Vulkan info and keep its chain live for this call.
++         unsafe {
++-            self.instance
++-                .vk()
++-                .get_physical_device_image_format_properties2(self.physical, info, &mut properties)
+++            self.idroid_image_queries.query(info, || {
+++                let mut properties = vk::ImageFormatProperties2::default();
+++                self.instance
+++                    .vk()
+++                    .get_physical_device_image_format_properties2(self.physical, info, &mut properties)
+++                    .map(|()| properties.image_format_properties)
+++            })
++         }
++-        .ok()
++-        .map(|()| properties.image_format_properties)
++     }
++ 
++     /// The device's features for `format`: its linear tiling's, then its optimal tiling's.
++@@ -2252,3 +2255,160 @@ pub(crate) struct Core {
++         }
++     }
++ }
+++
+++// iDroid: cache immutable per-device capabilities, not texture allocations.
+++// A known, fully represented pNext chain can be keyed by value; unknown chains always go
+++// straight to the Vulkan driver. No capability bits or formats are synthesized.
+++#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+++struct IdroidImageQueryKey {
+++    format: i32,
+++    ty: i32,
+++    tiling: i32,
+++    usage: u32,
+++    flags: u32,
+++    format_count: u32,
+++    views: [i32; 16],
+++}
+++
+++impl IdroidImageQueryKey {
+++    // SAFETY: info and its pNext chain must be valid for the Vulkan query, as at its call.
+++    unsafe fn of(info: &vk::PhysicalDeviceImageFormatInfo2<'_>) -> Option<Self> {
+++        let mut key = Self {
+++            format: info.format.as_raw(),
+++            ty: info.ty.as_raw(),
+++            tiling: info.tiling.as_raw(),
+++            usage: info.usage.as_raw(),
+++            flags: info.flags.as_raw(),
+++            format_count: u32::MAX, // distinguish absent list from explicitly empty list
+++            views: [0; 16],
+++        };
+++        if !info.p_next.is_null() {
+++            // SAFETY: every valid Vulkan input chain begins with its structure type.
+++            let ty = unsafe { *info.p_next.cast::<vk::StructureType>() };
+++            if ty != vk::StructureType::IMAGE_FORMAT_LIST_CREATE_INFO {
+++                return None;
+++            }
+++            // SAFETY: this is the structure identified by the tag above.
+++            let list = unsafe { &*info.p_next.cast::<vk::ImageFormatListCreateInfo<'_>>() };
+++            let n = list.view_format_count as usize;
+++            if !list.p_next.is_null() || n > key.views.len() {
+++                return None;
+++            }
+++            if n != 0 {
+++                if list.p_view_formats.is_null() {
+++                    return None;
+++                }
+++                // SAFETY: valid Vulkan list has this many live format entries.
+++                let views = unsafe { std::slice::from_raw_parts(list.p_view_formats, n) };
+++                for (out, format) in key.views.iter_mut().zip(views) {
+++                    *out = format.as_raw();
+++                }
+++            }
+++            key.format_count = list.view_format_count;
+++        }
+++        Some(key)
+++    }
+++}
+++
+++#[derive(Default)]
+++struct IdroidImageQueryCache {
+++    entries: Mutex<HashMap<IdroidImageQueryKey, Option<vk::ImageFormatProperties>>>,
+++}
+++
+++impl IdroidImageQueryCache {
+++    // SAFETY: same input lifetime/validity contract as IdroidImageQueryKey::of.
+++    unsafe fn query(
+++        &self,
+++        info: &vk::PhysicalDeviceImageFormatInfo2<'_>,
+++        driver: impl FnOnce() -> Result<vk::ImageFormatProperties, vk::Result>,
+++    ) -> Option<vk::ImageFormatProperties> {
+++        let key = unsafe { IdroidImageQueryKey::of(info) };
+++        if let Some(key) = key {
+++            let entries = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
+++            if let Some(answer) = entries.get(&key) {
+++                return *answer;
+++            }
+++        }
+++        // Do not hold the cache lock while the driver runs. Concurrent cold misses may query
+++        // twice; unrelated texture creation is never serialized behind a driver call.
+++        let result = driver();
+++        let answer = match result {
+++            Ok(properties) => Some(properties),
+++            Err(vk::Result::ERROR_FORMAT_NOT_SUPPORTED) => None,
+++            Err(_) => return None, // transient failures must not become permanent capabilities
+++        };
+++        if let Some(key) = key {
+++            let mut entries = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
+++            if entries.len() < 4096 {
+++                entries.entry(key).or_insert(answer);
+++            }
+++        }
+++        answer
+++    }
+++}
+++
+++#[cfg(test)]
+++mod idroid_image_query_tests {
+++    use super::*;
+++    use std::cell::Cell;
+++
+++    #[test]
+++    fn identical_queries_hit_and_flags_and_lists_are_distinct() {
+++        let cache = IdroidImageQueryCache::default();
+++        let calls = Cell::new(0);
+++        let driver = || {
+++            calls.set(calls.get() + 1);
+++            Ok(vk::ImageFormatProperties::default())
+++        };
+++        let a = [vk::Format::R8_UNORM, vk::Format::R8_UINT];
+++        let b = [vk::Format::R8_UNORM, vk::Format::R8_SINT];
+++        let mut list_a = vk::ImageFormatListCreateInfo::default().view_formats(&a);
+++        let mut list_b = vk::ImageFormatListCreateInfo::default().view_formats(&b);
+++        let info = vk::PhysicalDeviceImageFormatInfo2::default()
+++            .format(vk::Format::R8_UNORM).ty(vk::ImageType::TYPE_2D)
+++            .tiling(vk::ImageTiling::OPTIMAL).usage(vk::ImageUsageFlags::SAMPLED)
+++            .flags(vk::ImageCreateFlags::MUTABLE_FORMAT);
+++        // SAFETY: all structures and the two backing arrays live through each call.
+++        unsafe {
+++            let first = info.push_next(&mut list_a);
+++            for _ in 0..30000 { assert!(cache.query(&first, driver).is_some()); }
+++            assert_eq!(calls.get(), 1);
+++            let second = info.push_next(&mut list_b);
+++            assert!(cache.query(&second, driver).is_some());
+++            assert!(cache.query(&second.usage(vk::ImageUsageFlags::STORAGE), driver).is_some());
+++            assert!(cache.query(&info, driver).is_some());
+++        }
+++        assert_eq!(calls.get(), 4);
+++    }
+++
+++    #[test]
+++    fn definitive_unsupported_is_cached_but_transient_errors_are_not() {
+++        let cache = IdroidImageQueryCache::default();
+++        let calls = Cell::new(0);
+++        let info = vk::PhysicalDeviceImageFormatInfo2::default();
+++        unsafe {
+++            for _ in 0..2 {
+++                assert!(cache.query(&info, || {calls.set(calls.get()+1); Err(vk::Result::ERROR_OUT_OF_HOST_MEMORY)}).is_none());
+++            }
+++            for _ in 0..2 {
+++                assert!(cache.query(&info, || {calls.set(calls.get()+1); Err(vk::Result::ERROR_FORMAT_NOT_SUPPORTED)}).is_none());
+++            }
+++        }
+++        assert_eq!(calls.get(), 3);
+++    }
+++
+++    #[test]
+++    fn unknown_chain_bypasses_cache() {
+++        let cache = IdroidImageQueryCache::default();
+++        let calls = Cell::new(0);
+++        let mut external = vk::PhysicalDeviceExternalImageFormatInfo::default();
+++        let info = vk::PhysicalDeviceImageFormatInfo2::default().push_next(&mut external);
+++        unsafe {
+++            for _ in 0..2 {
+++                assert!(cache.query(&info, || {calls.set(calls.get()+1); Ok(vk::ImageFormatProperties::default())}).is_some());
+++            }
+++        }
+++        assert_eq!(calls.get(), 2);
+++    }
+++}
+++
+diff --git a/guest/dns/idroid-dns.c b/guest/dns/idroid-dns.c
+index 907f261..2ed3e7a 100644
+--- a/guest/dns/idroid-dns.c
++++ b/guest/dns/idroid-dns.c
+@@ -179,8 +179,12 @@ static void reply(struct Query* q, int busy) {
+     uint32_t addresses[16];
+     size_t size = sizeof addresses;
+     name[name_len] = 0;
+-    if (sysctlbyname("net.idroid.resolve4", addresses, &size, name, name_len)) size = 0;
++    if (sysctlbyname("net.idroid.resolve4", addresses, &size, name, name_len)) {
++      size = 0;
++      out[3] = 0x82; // SERVFAIL: do not negatively cache a transport failure
++    }
+     if (size > sizeof addresses) size = sizeof addresses;
++    if (size / 4 > (sizeof out - len) / 16) out[2] |= 0x02; // TC: not all A records fit
+     for (size_t i = 0; i < size / 4 && len + 16 <= sizeof out; ++i, ++count) {
+       // The name is the question's (a pointer to offset 12), class IN, a minute.
+       const uint8_t rr[12] = {0xc0, kDnsHeader, 0, 1, 0, 1, 0, 0, 0, kDnsTtl, 0, 4};
+diff --git a/kernel/bsd.cpp b/kernel/bsd.cpp
+index 253cb55..c20a261 100644
+--- a/kernel/bsd.cpp
++++ b/kernel/bsd.cpp
+@@ -26,6 +26,7 @@
+ #include <utility>
+ 
+ #include "bsd_lock.h"
++#include "private_lock.h"
+ #include "bsd_fd.h"
+ #include "commpage.h"
+ #include "hostlink.h"
+@@ -760,12 +761,10 @@ struct RwQueue {
+ constexpr int kRwQueues = 512;
+ constexpr int64_t kRwIdleSeconds = 10;  // XNU frees a queue nobody used for this long
+ RwQueue g_rw_queues[kRwQueues];
+-std::atomic<int> g_rw_lock{0};
++PrivateLock g_rw_lock;
+ 
+-void rw_table_lock() {
+-  while (g_rw_lock.exchange(1, std::memory_order_acquire)) sched_yield();
+-}
+-void rw_table_unlock() { g_rw_lock.store(0, std::memory_order_release); }
++void rw_table_lock() { g_rw_lock.lock(); }
++void rw_table_unlock() { g_rw_lock.unlock(); }
+ 
+ // The lock's queue, made if it has none. Null when every queue has waiters.
+ RwQueue* rw_queue(uint64_t addr) {
+@@ -982,20 +981,20 @@ struct UlockWaiters {
+ };
+ constexpr int kUlockSlots = 512;
+ UlockWaiters g_ulock_waiters[kUlockSlots];
+-std::atomic<int> g_ulock_waiters_lock{0};
++PrivateLock g_ulock_waiters_lock;
+ 
+ }  // namespace
+ 
+ void reset_sync_after_fork() {
+   memobj::reset_lock_after_fork();
+   for (auto& w : g_ulock_waiters) w = {0, 0};
+-  g_ulock_waiters_lock.store(0);
++  g_ulock_waiters_lock.reset_after_fork();
+   for (auto& g : g_mutex_grants) {
+     g.addr.store(0);
+     g.grants.store(0);
+   }
+   for (auto& q : g_rw_queues) q = RwQueue{};
+-  g_rw_lock.store(0);
++  g_rw_lock.reset_after_fork();
+ }
+ 
+ namespace {
+@@ -1021,10 +1020,8 @@ Sys psynch_mutexdrop(uint64_t m) {
+   return Sys::ok(0);
+ }
+ 
+-void ulock_waiters_lock() {
+-  while (g_ulock_waiters_lock.exchange(1, std::memory_order_acquire)) sched_yield();
+-}
+-void ulock_waiters_unlock() { g_ulock_waiters_lock.store(0, std::memory_order_release); }
++void ulock_waiters_lock() { g_ulock_waiters_lock.lock(); }
++void ulock_waiters_unlock() { g_ulock_waiters_lock.unlock(); }
+ 
+ void ulock_waiter_enter(uint64_t addr) {
+   ulock_waiters_lock();
+diff --git a/kernel/bsd_net.cpp b/kernel/bsd_net.cpp
+index cdd3153..8806351 100644
+--- a/kernel/bsd_net.cpp
++++ b/kernel/bsd_net.cpp
+@@ -23,6 +23,7 @@
+ #include <vector>
+ 
+ #include "darwin.h"
++#include "dns_proxy.h"
+ #include "gen/trap_names.inc"
+ #include "kevent.h"
+ #include "log.h"
+@@ -1157,30 +1158,14 @@ Sys resolve4(const uint64_t* a) {
+   sockaddr_un server{AF_UNIX, "/dev/socket/dnsproxyd"};
+   char query[320];
+   int n = snprintf(query, sizeof query, "getaddrinfo %.*s ^ 0 2 1 6 0", int(a[5]), name) + 1;
+-  char status[4];
+-  bool used_android_dns = false;
+   if (connect(fd, reinterpret_cast<sockaddr*>(&server), sizeof server) == 0) {
+-    used_android_dns = true;
+-    if (send(fd, query, n, MSG_NOSIGNAL) == n && recv(fd, status, 4, MSG_WAITALL) == 4 &&
+-        !memcmp(status, "222", 4)) {
+-      // Presence, flags, family, type, protocol and address length are big-endian.
+-      // The sockaddr itself is native. No canonical name was requested.
+-      uint32_t present;
+-      struct Result { uint32_t header[5]; sockaddr_in addr; uint32_t canon_len; } result;
+-      static_assert(sizeof(Result) == 40);
+-      while (*len + 4 <= cap && recv(fd, &present, sizeof present, MSG_WAITALL) == sizeof present && present &&
+-             recv(fd, &result, sizeof result, MSG_WAITALL) == sizeof result &&
+-             ntohl(result.header[4]) == sizeof(sockaddr_in) &&
+-             result.addr.sin_family == AF_INET && !result.canon_len) {
+-        memcpy(gp<uint8_t>(a[2]) + *len, &result.addr.sin_addr, 4);
+-        *len += 4;
+-      }
+-    }
++    const auto deadline = dns_proxy::Clock::now() + std::chrono::seconds(5);
++    bool ok = dns_proxy::resolve4(fd, query, static_cast<size_t>(n), gp<uint8_t>(a[2]), cap, len, deadline);
++    close(fd);
++    return ok ? Sys::ok() : Sys::fail(d::EIO_);
+   }
+   close(fd);
+-  if (!used_android_dns) {
+-    resolve4_linux_dns(name, a[5], gp<uint8_t>(a[2]), cap, len);
+-  }
++  resolve4_linux_dns(name, a[5], gp<uint8_t>(a[2]), cap, len);
+   return Sys::ok();
+ }
+ 
+diff --git a/kernel/dns_proxy.h b/kernel/dns_proxy.h
+new file mode 100644
+index 0000000..772f545
+--- /dev/null
++++ b/kernel/dns_proxy.h
+@@ -0,0 +1,72 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++#pragma once
++#include <arpa/inet.h>
++#include <cerrno>
++#include <cstddef>
++#include <cstdint>
++#include <cstring>
++#include <sys/socket.h>
++#include <poll.h>
++#include <chrono>
++#include <climits>
++
++namespace idroid::dns_proxy {
++// Android dnsproxyd sends a NUL-terminated status followed by network-order
++// addrinfo records and native sockaddr data. A short read is not a DNS answer.
++using Clock = std::chrono::steady_clock;
++inline bool ready(int fd, short events, Clock::time_point deadline) {
++  for (;;) {
++    const auto now = Clock::now();
++    if (now >= deadline) return false;
++    auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(deadline-now).count();
++    pollfd p{fd, events, 0};
++    int n = poll(&p, 1, static_cast<int>(ms >= INT_MAX ? INT_MAX : ms+1));
++    if (n < 0 && errno == EINTR) continue;
++    return n > 0 && (p.revents & events);
++  }
++}
++inline bool transfer(int fd, void* data, size_t size, bool writing, Clock::time_point deadline) {
++  auto* p = static_cast<uint8_t*>(data);
++  while (size) {
++    if (!ready(fd, writing ? POLLOUT : POLLIN, deadline)) return false;
++    ssize_t n = writing ? send(fd, p, size, MSG_DONTWAIT | MSG_NOSIGNAL)
++                        : recv(fd, p, size, MSG_DONTWAIT);
++    if (n < 0 && (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK)) continue;
++    if (n <= 0) return false;
++    p += n;
++    size -= static_cast<size_t>(n);
++  }
++  return true;
++}
++// Preserve the existing treatment of a well-formed negative response; report
++// malformed, truncated or timed-out replies separately. No partial answer is cached.
++inline bool resolve4(int fd, const char* query, size_t n, uint8_t* out, size_t cap,
++                     size_t* length, Clock::time_point deadline) {
++  *length = 0;
++  if (!transfer(fd, const_cast<char*>(query), n, true, deadline)) return false;
++  char status[4];
++  if (!transfer(fd, status, sizeof status, false, deadline)) return false;
++  if (memcmp(status, "222", 4)) {
++    // The operation-failed response is the resolver's negative answer. Other
++    // command errors are not an answer to a DNS query.
++    return !memcmp(status, "401", 4);
++  }
++  struct Record { uint32_t header[5]; sockaddr_in addr; uint32_t canon_len; } r;
++  static_assert(sizeof(Record) == 40);
++  size_t used = 0;
++  while (used + 4 <= cap) {
++    uint32_t present;
++    if (!transfer(fd, &present, sizeof present, false, deadline)) return false;
++    if (!present) break;
++    if (!transfer(fd, &r, sizeof r, false, deadline) ||
++        ntohl(r.header[4]) != sizeof(sockaddr_in) || r.addr.sin_family != AF_INET || r.canon_len)
++      return false;
++    // Android may return the same address for several hints. Preserve order and
++    // existing result limits; do not turn repeated records into more DNS queries.
++    memcpy(out + used, &r.addr.sin_addr, 4);
++    used += 4;
++  }
++  *length = used;
++  return true;
++}
++} // namespace idroid::dns_proxy
+diff --git a/kernel/private_lock.h b/kernel/private_lock.h
+new file mode 100644
+index 0000000..c9b421e
+--- /dev/null
++++ b/kernel/private_lock.h
+@@ -0,0 +1,31 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++#pragma once
++#include <atomic>
++#include <cstdint>
++#include <linux/futex.h>
++#include <sys/syscall.h>
++#include <unistd.h>
++
++namespace idroid {
++// Process-private lock. 0 = free, 1 = held, 2 = held with possible waiters.
++// Fork reset is permitted only in the new child, before starting its threads.
++class PrivateLock {
++  static_assert(std::atomic<uint32_t>::is_always_lock_free);
++  std::atomic<uint32_t> state_{0};
++ public:
++  void lock() {
++    uint32_t expected = 0;
++    if (state_.compare_exchange_strong(expected, 1, std::memory_order_acquire,
++                                       std::memory_order_relaxed)) return;
++    while (state_.exchange(2, std::memory_order_acquire) != 0) {
++      // EAGAIN/EINTR and spurious wakes all retry; the value check avoids lost wakeups.
++      syscall(SYS_futex, &state_, FUTEX_WAIT_PRIVATE, 2, nullptr, nullptr, 0);
++    }
++  }
++  void unlock() {
++    if (state_.exchange(0, std::memory_order_release) == 2)
++      syscall(SYS_futex, &state_, FUTEX_WAKE_PRIVATE, 1, nullptr, nullptr, 0);
++  }
++  void reset_after_fork() { state_.store(0, std::memory_order_relaxed); }
++};
++}  // namespace idroid
+diff --git a/kernel/shm.cpp b/kernel/shm.cpp
+index f900145..7b4e46a 100644
+--- a/kernel/shm.cpp
++++ b/kernel/shm.cpp
+@@ -1,6 +1,7 @@
+ // SPDX-License-Identifier: GPL-3.0-or-later
+ 
+ #include "shm.h"
++#include "shm_pages.h"
+ 
+ #include <fcntl.h>
+ #include <linux/futex.h>
+@@ -59,14 +60,40 @@ constexpr long kOwnerCheckNs = 100 * 1000 * 1000;
+ constexpr uint64_t kLookUs = 4;  // brief spin for short critical sections without starving preempted holders
+ 
+ inline uint64_t ticks() {
++#if defined(__aarch64__)
+   uint64_t t;
+   asm volatile("mrs %0, cntvct_el0" : "=r"(t));
+   return t;
++#else
++  // Host-side Linux tests exercise the real allocator, not guest CPU emulation.
++  struct timespec ts{};
++  clock_gettime(CLOCK_MONOTONIC, &ts);
++  return uint64_t(ts.tv_sec) * 1000000000 + ts.tv_nsec;
++#endif
+ }
+ inline uint64_t tick_rate() {
++#if defined(__aarch64__)
+   uint64_t f;
+   asm volatile("mrs %0, cntfrq_el0" : "=r"(f));
+   return f;
++#else
++  return 1000000000;
++#endif
++}
++inline void spin_hint() {
++#if defined(__aarch64__)
++  asm volatile("yield");
++#elif defined(__x86_64__) || defined(__i386__)
++  asm volatile("pause");
++#endif
++}
++size_t host_page_size() {
++  static const size_t page = [] {
++    const long n = sysconf(_SC_PAGESIZE);
++    if (n <= 0 || (n & (n - 1))) fatal("shared arena: invalid host page size");
++    return static_cast<size_t>(n);
++  }();
++  return page;
+ }
+ 
+ // Does thread `tid` (of any process) still run? /proc/<tid>/stat: "pid (comm) state ...";
+@@ -107,7 +134,7 @@ void Lock::lock() {
+       }();
+       uint64_t t0 = ticks();
+       do {
+-        asm volatile("yield");
++        spin_hint();
+         v = s_.load(std::memory_order_relaxed);
+       } while ((v & kTid) != 0 && ticks() - t0 < kLimit);
+       continue;
+@@ -172,6 +199,7 @@ void init() {
+ }
+ 
+ void* alloc(size_t n) {
++  if (n > kArenaSize - sizeof(Block)) fatal("shared arena: oversized allocation");
+   int c = class_of(n + sizeof(Block));
+   Block* b;
+   bool fresh = false;  // fresh arena memory is already zero (memfd pages)
+@@ -207,18 +235,26 @@ void* alloc(size_t n) {
+   // message of every process takes.
+   b->next = nullptr;
+   void* r = b + 1;
+-  if (!fresh) memset(r, 0, b->size - sizeof(Block));
++  if (!fresh) {
++    // Large freed blocks have holes in the memfd. Do not fault every page back into RAM
++    // just to fill it with zeros: clear complete pages through MADV_REMOVE and keep
++    // the boundary bytes correct. Small blocks still use the fast memset path.
++    if (c < 0) zero(r, b->size - sizeof(Block));
++    else memset(r, 0, b->size - sizeof(Block));
++  }
+   return r;
+ }
+ 
+ void zero(void* p, size_t len) {
+-  uintptr_t a = reinterpret_cast<uintptr_t>(p), e = a + len;
+-  uintptr_t pa = (a + 4095) & ~uintptr_t{4095}, pe = e & ~uintptr_t{4095};
+-  if (pe <= pa) { memset(p, 0, len); return; }
+-  memset(p, 0, pa - a);
+-  if (madvise(reinterpret_cast<void*>(pa), pe - pa, MADV_REMOVE) != 0)
+-    memset(reinterpret_cast<void*>(pa), 0, pe - pa);
+-  memset(reinterpret_cast<void*>(pe), 0, e - pe);
++  const uintptr_t a = reinterpret_cast<uintptr_t>(p);
++  const auto span = interior_pages(a, len, host_page_size());
++  if (!span.length) { if (len) memset(p, 0, len); return; }
++  const size_t head = span.start - a;
++  memset(p, 0, head);
++  if (madvise(reinterpret_cast<void*>(span.start), span.length, MADV_REMOVE) != 0)
++    memset(reinterpret_cast<void*>(span.start), 0, span.length);
++  const size_t used = head + span.length;
++  memset(reinterpret_cast<void*>(a + used), 0, len - used);
+ }
+ 
+ void free(void* p) {
+@@ -228,7 +264,10 @@ void free(void* p) {
+   const bool small = c >= 0 && (32ull << c) == b->size;
+   // Give a large block's pages back to the memfd (before the lock: it is still the
+   // caller's alone); the block stays reusable.
+-  if (!small) madvise(reinterpret_cast<uint8_t*>(b) + 4096, b->size > 4096 ? b->size - 4096 : 0, MADV_REMOVE);
++  if (!small) {
++    const auto span = interior_pages(reinterpret_cast<uintptr_t>(p), b->size - sizeof(Block), host_page_size());
++    if (span.length) madvise(reinterpret_cast<void*>(span.start), span.length, MADV_REMOVE);
++  }
+   Hold h(g_hdr->lock);
+   if (small) {
+     b->next = g_hdr->free_class[c];
+diff --git a/kernel/shm_pages.h b/kernel/shm_pages.h
+new file mode 100644
+index 0000000..b39c84f
+--- /dev/null
++++ b/kernel/shm_pages.h
+@@ -0,0 +1,21 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++#pragma once
++#include <cstddef>
++#include <cstdint>
++
++namespace idroid::shm {
++// Return the complete host pages strictly inside [begin, begin+len).
++// Never punch out a neighboring allocation or the allocator's own header.
++struct PageSpan { uintptr_t start; size_t length; };
++inline PageSpan interior_pages(uintptr_t begin, size_t len, size_t page) {
++  if (!page || (page & (page - 1)) || len > UINTPTR_MAX - begin) return {begin, 0};
++  const uintptr_t end = begin + len;
++  const size_t misalignment = begin & (page - 1);
++  const size_t head = misalignment ? page - misalignment : 0;
++  if (head > len) return {begin, 0};
++  const uintptr_t start = begin + head;
++  const uintptr_t last = end & ~static_cast<uintptr_t>(page - 1);
++  if (last <= start) return {begin, 0};
++  return {start, static_cast<size_t>(last - start)};
++}
++}
+diff --git a/scripts/test-stability-host.sh b/scripts/test-stability-host.sh
+new file mode 100755
+index 0000000..9dc2ab8
+--- /dev/null
++++ b/scripts/test-stability-host.sh
+@@ -0,0 +1,25 @@
++#!/bin/bash
++# SPDX-License-Identifier: GPL-3.0-or-later
++# Portable regression suite: never packages or signs an APK.
++set -euo pipefail
++cd "$(dirname "$0")/.."
++out=$(mktemp -d)
++trap 'rm -rf "$out"' EXIT
++cxx=${CXX_HOST:-c++}
++for t in private_lock gpu_reply_waiter dns_proxy; do
++  "$cxx" -std=c++20 -O2 -Wall -Wextra -Werror -pthread "tests/host/${t}_test.cpp" -o "$out/$t"
++  timeout 30 "$out/$t"
++done
++"$cxx" -std=c++20 -O2 -Wall -Wextra -Werror -pthread tests/host/shm_pages_test.cpp kernel/shm.cpp -o "$out/shm"
++timeout 30 "$out/shm"
++cc -std=c11 -O2 -Wall -Wextra -Werror -pthread tests/host/dns_pending_test.c -o "$out/dns_pending"
++timeout 30 "$out/dns_pending"
++j=app/src/dev/idroid/panel
++mkdir -p "$out/java"
++javac --release 8 -Xlint:all -Xlint:-options -d "$out/java" \
++  "$j/AssetInstall.java" "$j/PanelOutput.java" "$j/TorchLinkState.java" "$j/InstallJobs.java" \
++  "$j/AudioDrain.java" "$j/DriverOrder.java" "$j/ProcSample.java" \
++  tests/host/{AssetInstallTest,PanelOutputTest,TorchLinkTest,InstallJobsTest,StabilityTest}.java
++for t in AssetInstallTest PanelOutputTest TorchLinkTest InstallJobsTest StabilityTest; do
++  timeout 30 java -cp "$out/java" "dev.idroid.panel.$t"
++done
+diff --git a/tests/host/AssetInstallTest.java b/tests/host/AssetInstallTest.java
+new file mode 100644
+index 0000000..41d31a0
+--- /dev/null
++++ b/tests/host/AssetInstallTest.java
+@@ -0,0 +1,37 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package dev.idroid.panel;
++import java.io.*;
++import java.nio.file.*;
++import java.util.*;
++import java.util.zip.*;
++
++final class AssetInstallTest {
++    static void check(boolean b) { if (!b) throw new AssertionError(); }
++    public static void main(String[] args) throws Exception {
++        byte[] content = new byte[3 * 65536 + 91]; new Random(11).nextBytes(content);
++        check(AssetInstall.same(new ByteArrayInputStream(content), new ByteArrayInputStream(content)));
++        check(!AssetInstall.same(new ByteArrayInputStream(content), new ByteArrayInputStream(Arrays.copyOf(content, content.length-1))));
++        byte[] other = content.clone(); other[65536] ^= 1;
++        check(!AssetInstall.same(new ByteArrayInputStream(content), new ByteArrayInputStream(other)));
++        InputStream partial = new FilterInputStream(new ByteArrayInputStream(content)) {
++            @Override public int read(byte[] b, int off, int len) throws IOException { return super.read(b, off, Math.min(len, 7)); }
++        };
++        check(AssetInstall.same(partial, new ByteArrayInputStream(content)));
++        Path dir=Files.createTempDirectory("asset-test"); File zip=dir.resolve("asset.zip").toFile(), dest=dir.resolve("asset").toFile();
++        try {
++            try (ZipOutputStream out=new ZipOutputStream(new FileOutputStream(zip))) {
++                out.putNextEntry(new ZipEntry("test")); out.write(content); out.closeEntry();
++            }
++            try (ZipFile z=new ZipFile(zip)) {
++                ZipEntry e=z.getEntry("test");
++                check(AssetInstall.replace(z,e,dest,true));
++                check(Arrays.equals(content,Files.readAllBytes(dest.toPath())) && dest.canExecute());
++                check(!AssetInstall.replace(z,e,dest,true));
++                Files.write(dest.toPath(),other); check(AssetInstall.replace(z,e,dest,true));
++                check(Arrays.equals(content,Files.readAllBytes(dest.toPath())));
++                check(dir.toFile().list().length==2);
++            }
++        } finally { dest.delete(); zip.delete(); dir.toFile().delete(); }
++        System.out.println("PASS 10 asset checks (exact comparison, partial reads, replacement, unchanged file, cleanup)");
++    }
++}
+diff --git a/tests/host/PanelOutputTest.java b/tests/host/PanelOutputTest.java
+new file mode 100644
+index 0000000..0fc6140
+--- /dev/null
++++ b/tests/host/PanelOutputTest.java
+@@ -0,0 +1,51 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package dev.idroid.panel;
++import java.nio.ByteBuffer;
++import java.util.concurrent.atomic.AtomicReference;
++
++public final class PanelOutputTest {
++    private static void check(boolean ok) { if (!ok) throw new AssertionError(); }
++    private static byte[] msg(int value) { return ByteBuffer.allocate(4).putInt(value).array(); }
++    public static void main(String[] args) throws Exception {
++        PanelOutput<Object> q = new PanelOutput<>();
++        Object a = new Object(), b = new Object();
++        q.reset(a);
++        for (int i=0;i<30000;i++) q.offer(a,msg(i));
++        int n=0, writes=0;
++        while(n<30000) {
++            PanelOutput.Batch<Object> batch=q.take();
++            check(batch.owner==a && batch.bytes.length<=256);
++            ByteBuffer in=ByteBuffer.wrap(batch.bytes);
++            while(in.hasRemaining()) check(in.getInt()==n++);
++            writes++;
++        }
++        check(writes==469);
++        q.offer(a,msg(99));
++        PanelOutput.Batch<Object> old=q.take();
++        q.offer(a,msg(100));
++        q.reset(b);
++        q.offer(a,msg(101));
++        q.offer(b,msg(7));
++        check(old.owner==a && q.size()==1);
++        PanelOutput.Batch<Object> fresh=q.take();
++        check(fresh.owner==b && ByteBuffer.wrap(fresh.bytes).getInt()==7);
++        AtomicReference<Throwable> failure=new AtomicReference<>();
++        Thread reader=new Thread(()->{
++            try {
++                int next=0;
++                while(next<50000) {
++                    PanelOutput.Batch<Object> batch=q.take();
++                    check(batch.owner==b);
++                    ByteBuffer in=ByteBuffer.wrap(batch.bytes);
++                    while(in.hasRemaining()) check(in.getInt()==next++);
++                }
++            } catch(Throwable t) {failure.set(t);}
++        });
++        reader.setDaemon(true);
++        reader.start();
++        for(int i=0;i<50000;i++) q.offer(b,msg(i));
++        reader.join(5000);
++        check(!reader.isAlive() && failure.get()==null && q.size()==0);
++        System.out.println("PASS: 30000 queued events -> "+writes+" writes; 50000 concurrent events ordered; reconnect isolation");
++    }
++}
+diff --git a/tests/host/dns_proxy_test.cpp b/tests/host/dns_proxy_test.cpp
+new file mode 100644
+index 0000000..14d18f5
+--- /dev/null
++++ b/tests/host/dns_proxy_test.cpp
+@@ -0,0 +1,40 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++#include "../../kernel/dns_proxy.h"
++#include <cassert>
++#include <cstdio>
++#include <thread>
++#include <vector>
++#include <unistd.h>
++using namespace idroid::dns_proxy;
++using namespace std::chrono_literals;
++static void record(std::vector<uint8_t>& b, uint8_t last) {
++  uint32_t present=htonl(1);
++  struct { uint32_t h[5]; sockaddr_in a; uint32_t canon; } r{};
++  r.h[4]=htonl(sizeof(sockaddr_in));r.a.sin_family=AF_INET;
++  uint8_t ip[]={192,0,2,last}; memcpy(&r.a.sin_addr,ip,4);
++  auto add=[&](const void* p,size_t n){auto s=static_cast<const uint8_t*>(p);b.insert(b.end(),s,s+n);};
++  add(&present,4);add(&r,sizeof r);
++}
++static void test(std::vector<uint8_t> bytes, bool ok, size_t expected, bool delay=false) {
++  int fd[2];assert(socketpair(AF_UNIX,SOCK_STREAM,0,fd)==0);
++  std::thread server([&]{char cmd[2];assert(recv(fd[1],cmd,2,MSG_WAITALL)==2 && cmd[0]=='q');
++    for(auto byte:bytes) { if(send(fd[1],&byte,1,MSG_NOSIGNAL)!=1)break; }
++    if (delay) std::this_thread::sleep_for(80ms);
++    close(fd[1]); });
++  uint8_t buf[64]{}; size_t len=999;
++  auto deadline=Clock::now()+ (delay?30ms:2s);
++  assert(resolve4(fd[0],"q",2,buf,sizeof buf,&len,deadline)==ok);
++  assert(len==expected);if(len>=4)assert(buf[0]==192&&buf[3]==1);
++  close(fd[0]);server.join();
++}
++int main(){
++  std::vector<uint8_t> a={'2','2','2',0};record(a,1);record(a,2);a.insert(a.end(),4,0);test(a,true,8);
++  test({'2','2','2',0,0,0,0,0},true,0);
++  test({'4','0','1',0},true,0);
++  test({'5','0','0',0},false,0);
++  test({'2','2'},false,0);
++  a.resize(a.size()-4);test(a,false,0);
++  a.resize(15);test(a,false,0);
++  test({'2','2','2',0},false,0,true);
++  puts("PASS: DNS proxy fragmented replies, two addresses, no data, error status, truncated records and deadline (8 cases)");
++}
+diff --git a/tests/host/gpu_reply_waiter_test.cpp b/tests/host/gpu_reply_waiter_test.cpp
+new file mode 100644
+index 0000000..c8fdd7d
+--- /dev/null
++++ b/tests/host/gpu_reply_waiter_test.cpp
+@@ -0,0 +1,58 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++#include "../../gpu/host/reply_waiter.hpp"
++#include <cassert>
++#include <chrono>
++#include <cstdio>
++#include <map>
++#include <mutex>
++#include <thread>
++#include <atomic>
++using namespace std::chrono_literals;
++using idroid::GpuReplyWaiter;
++int main() {
++  constexpr int N = 32, rounds = 100;
++  std::mutex lock;
++  std::map<uint64_t, GpuReplyWaiter> pending;
++  std::atomic<int> ready{0}, finished{0};
++  std::atomic<uint64_t> unrelated{0};
++  for (int i=0;i<N;i++) pending.try_emplace(i, 7, 5);
++  std::vector<std::thread> threads;
++  for (int i=0;i<N;i++) threads.emplace_back([&,i]{
++    std::unique_lock<std::mutex> hold(lock);
++    auto &w=pending.at(i);
++    ready++;
++    for(int r=0;r<rounds;r++) {
++      while(!w.done) {
++        assert(w.changed.wait_for(hold, 10s) != std::cv_status::timeout);
++        if(!w.done) unrelated++;
++      }
++      assert(w.reply.size()==2 && w.reply[0]==i && w.reply[1]==r);
++      w.done=false;
++      finished++;
++    }
++  });
++  while(ready!=N) std::this_thread::yield();
++  for(int r=0;r<rounds;r++) {
++    for(int i=N-1;i>=0;i--) {
++      std::lock_guard<std::mutex> hold(lock);
++      auto &w=pending.at(i);
++      assert(!w.complete(9,{0}));
++      assert(w.complete(7,{static_cast<uint8_t>(i),static_cast<uint8_t>(r)}));
++      assert(!w.complete(7,{0}));
++    }
++    while(finished!=(r+1)*N) std::this_thread::yield();
++  }
++  for(auto &t:threads) t.join();
++  printf("gpu_reply_waiter: %d correct targeted replies, %llu unrelated wakes\n", finished.load(), (unsigned long long)unrelated.load());
++  // Completion before the waiter starts: no lost notification.
++  GpuReplyWaiter early(7,5);
++  assert(early.complete(7,{42}) && early.done && early.reply[0]==42);
++  // A disconnect notification must wake a pending waiter even without a reply.
++  GpuReplyWaiter disconnected(7,5); bool closing=false;
++  std::atomic<bool> waiting{false};
++  std::thread t([&]{std::unique_lock<std::mutex> h(lock); waiting=true;
++    assert(disconnected.changed.wait_for(h, 2s, [&]{return closing;})); assert(!disconnected.done);});
++  while(!waiting) std::this_thread::yield();
++  {std::lock_guard<std::mutex> h(lock); closing=true; disconnected.changed.notify_one();}
++  t.join(); puts("early reply, wrong type, duplicate reply, disconnect: pass");
++}
+diff --git a/tests/host/private_lock_test.cpp b/tests/host/private_lock_test.cpp
+new file mode 100644
+index 0000000..eaf2721
+--- /dev/null
++++ b/tests/host/private_lock_test.cpp
+@@ -0,0 +1,34 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++#include "../../kernel/private_lock.h"
++#include <cassert>
++#include <chrono>
++#include <cstdio>
++#include <thread>
++#include <vector>
++#include <sys/wait.h>
++#include <time.h>
++using namespace std::chrono;
++static double cpu() { timespec ts{}; clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &ts); return ts.tv_sec + ts.tv_nsec/1e9; }
++int main() {
++  idroid::PrivateLock lock;
++  int count=0;
++  std::vector<std::thread> v;
++  for(int i=0;i<8;i++) v.emplace_back([&]{for(int j=0;j<30000;j++){lock.lock();++count;lock.unlock();}});
++  for(auto& t:v)t.join();
++  assert(count==240000);
++  puts("PASS 240000 serialized operations");
++  lock.lock();
++  std::atomic<int> waiting{0};
++  v.clear();
++  double start=cpu();
++  for(int i=0;i<8;i++) v.emplace_back([&]{waiting++;lock.lock();lock.unlock();});
++  while(waiting.load()!=8) std::this_thread::yield();
++  std::this_thread::sleep_for(milliseconds(200));
++  lock.unlock(); for(auto& t:v)t.join();
++  printf("PASS 8 blocked threads; total CPU seconds %.4f during 200ms owner hold\n",cpu()-start);
++  lock.lock();
++  pid_t p=fork(); assert(p>=0);
++  if(p==0){lock.reset_after_fork();lock.lock();lock.unlock();_exit(0);}
++  int status=0;assert(waitpid(p,&status,0)==p);assert(WIFEXITED(status)&&WEXITSTATUS(status)==0);
++  lock.unlock(); puts("PASS inherited locked state resets in child");
++}
+diff --git a/tests/host/shm_pages_test.cpp b/tests/host/shm_pages_test.cpp
+new file mode 100644
+index 0000000..cf9e489
+--- /dev/null
++++ b/tests/host/shm_pages_test.cpp
+@@ -0,0 +1,57 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++#include "../../kernel/shm.h"
++#include "../../kernel/shm_pages.h"
++#include <cassert>
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++#include <cstdarg>
++#include <thread>
++#include <vector>
++#include <sys/wait.h>
++#include <sys/mman.h>
++#include <unistd.h>
++namespace idroid {
++void logf(const char* fmt, ...) { va_list ap; va_start(ap,fmt); vfprintf(stderr,fmt,ap); va_end(ap); }
++[[noreturn]] void fatal(const char* fmt, ...) { va_list ap; va_start(ap,fmt); vfprintf(stderr,fmt,ap); va_end(ap); abort(); }
++}
++using namespace idroid;
++int main() {
++  unsigned cases=0;
++  for (size_t page : {4096ul,16384ul,65536ul}) {
++    for(size_t offset : {0ul,1ul,16ul,4095ul,page-1,page}) for(size_t len : {0ul,1ul,page-1,page,page+1,2*page,5*page+3}) {
++      uintptr_t a=page*2+offset; auto s=shm::interior_pages(a,len,page);
++      if(s.length) { assert(s.start%page==0 && s.length%page==0); assert(s.start>=a && s.start+s.length<=a+len); }
++      uintptr_t first=(a+page-1)&~(page-1), last=(a+len)&~(page-1);
++      assert(s.length==(last>first?last-first:0)); cases++;
++    }
++  }
++  assert(shm::interior_pages(UINTPTR_MAX-8,20,4096).length==0);
++  shm::init();
++  constexpr size_t n=3*1024*1024+29;
++  auto* a=static_cast<unsigned char*>(shm::alloc(1024)); auto* b=static_cast<unsigned char*>(shm::alloc(n)); auto* c=static_cast<unsigned char*>(shm::alloc(1024));
++  memset(a,0x33,1024); memset(b,0x7f,n); memset(c,0x55,1024);
++  shm::zero(b+13,n-31);
++  for(size_t i=0;i<n;i++) assert(b[i]==((i<13||i>=n-18)?0x7f:0));
++  shm::free(b); auto* again=static_cast<unsigned char*>(shm::alloc(n)); assert(again==b);
++  // Check resident pages BEFORE reading the recycled buffer (reads fault pages in).
++  const long page=sysconf(_SC_PAGESIZE);
++  auto inner=shm::interior_pages((uintptr_t)again,n,page);
++  std::vector<unsigned char> resident(inner.length/page);
++  assert(mincore((void*)inner.start,inner.length,resident.data())==0);
++  size_t count=0; for(auto v:resident) count+=v&1;
++  printf("large recycled block: %zu / %zu resident interior pages before read\n",count,resident.size());
++  // MADV_REMOVE can be denied on some Android kernels: correctness still applies there.
++  for(size_t i=0;i<n;i++) assert(!again[i]);
++  for(size_t i=0;i<1024;i++) assert(a[i]==0x33 && c[i]==0x55);
++  shm::free(a); shm::free(c); shm::free(again);
++  std::vector<std::thread> threads;
++  for(int t=0;t<8;t++) threads.emplace_back([=]{for(int i=0;i<2000;i++){size_t sz=64+(i%2000);auto* p=(unsigned char*)shm::alloc(sz); for(size_t j=0;j<sz;j++) assert(!p[j]); memset(p,t+1,sz); shm::free(p);}});
++  for(auto& t:threads)t.join();
++  // Shared-memory allocator is also used across forked guest processes.
++  pid_t pid=fork(); assert(pid>=0);
++  if(!pid){for(int i=0;i<1000;i++){void* p=shm::alloc(5000);memset(p,1,5000);shm::free(p);} _exit(0);}
++  for(int i=0;i<1000;i++){void* p=shm::alloc(5000);memset(p,2,5000);shm::free(p);}
++  int status=0;assert(waitpid(pid,&status,0)==pid && WIFEXITED(status) && WEXITSTATUS(status)==0);
++  printf("shm_pages: %u page layouts, zero/reuse/adjacent data, 18000 concurrent alloc/free pairs passed\n",cases);
++}
