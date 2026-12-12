@@ -1,0 +1,783 @@
+diff --git a/.github/workflows/test.yml b/.github/workflows/test.yml
+index 4012a63..92e7f35 100644
+--- a/.github/workflows/test.yml
++++ b/.github/workflows/test.yml
+@@ -95,6 +95,13 @@ jobs:
+             app/src/dev/idroid/panel/AudioDrain.java app/src/dev/idroid/panel/DriverOrder.java \
+             app/src/dev/idroid/panel/ProcSample.java tests/host/StabilityTest.java
+           java -cp build/host/java-classes dev.idroid.panel.StabilityTest
++          javac --release 8 -Xlint:all -Xlint:-options -d build/host/java-classes \
++            app/src/dev/idroid/panel/AssetInstall.java tests/host/AssetInstallTest.java
++          java -cp build/host/java-classes dev.idroid.panel.AssetInstallTest
++      - name: Private lock contention and fork reset
++        run: |
++          c++ -std=c++20 -O2 -Wall -Wextra -pthread tests/host/private_lock_test.cpp -o build/host/private_lock_test
++          timeout 20 build/host/private_lock_test
+       - name: DNS queue bounds
+         run: |
+           cc -std=c11 -O2 -Wall -Wextra -pthread tests/host/dns_pending_test.c -o build/host/dns_pending_test
+diff --git a/app/res/values-ru/experimental.xml b/app/res/values-ru/experimental.xml
+new file mode 100644
+index 0000000..ddea587
+--- /dev/null
++++ b/app/res/values-ru/experimental.xml
+@@ -0,0 +1,10 @@
++<?xml version="1.0" encoding="utf-8"?>
++<resources>
++    <string name="experimental_title">Экспериментальная совместимость</string>
++    <string name="experimental_apple">Apple ID и App Store</string>
++    <string name="experimental_apple_warning">Восстанавливает оригинальные службы прошивки, но не доверие к устройству. Вход, покупки и защищённые приложения не проверены. Не вводи реальные данные аккаунта в тестовой версии. Возможна долгая загрузка; можно отключить. Действует при следующем запуске iOS.</string>
++    <string name="experimental_renderbox">RenderBox на GPU</string>
++    <string name="experimental_renderbox_warning">Пробует графический процессор вместо штатного обходного решения на CPU. Возможны ошибки отрисовки или вылеты. Можно отключить и восстановить совместимость. Действует при следующем запуске iOS.</string>
++    <string name="experimental_on">Включено (следующая загрузка)</string>
++    <string name="experimental_off">Выключено (следующая загрузка)</string>
++</resources>
+diff --git a/app/res/values/strings.xml b/app/res/values/strings.xml
+index 74e6c5b..7762bd1 100644
+--- a/app/res/values/strings.xml
++++ b/app/res/values/strings.xml
+@@ -212,4 +212,11 @@
+     <string name="exit_launch">Kernel launch failed</string>
+     <string name="exit_status">Guest exited after %1$d s (status %2$d)\nLast log category (may be unrelated) — %3$s</string>
+     <string-array name="exit_categories"><item>unknown</item><item>guest breakpoint</item><item>panic</item><item>abort</item><item>exit</item></string-array>
++    <string name="experimental_title">Experimental compatibility</string>
++    <string name="experimental_apple">Apple Account / App Store</string>
++    <string name="experimental_apple_warning">Restores original firmware jobs, not Apple device trust. Login, purchases and protected apps are unverified. Do not enter real credentials in this test build. May slow boot; turn off here if needed. Applies next guest boot.</string>
++    <string name="experimental_renderbox">RenderBox on GPU</string>
++    <string name="experimental_renderbox_warning">Tries GPU rendering instead of the upstream CPU workaround. Widgets or the UI may render incorrectly or crash. Turn off to restore compatibility. Applies next guest boot.</string>
++    <string name="experimental_on">On (next boot)</string>
++    <string name="experimental_off">Off (next boot)</string>
+ </resources>
+diff --git a/app/src/dev/idroid/panel/AssetInstall.java b/app/src/dev/idroid/panel/AssetInstall.java
+new file mode 100644
+index 0000000..0288aa8
+--- /dev/null
++++ b/app/src/dev/idroid/panel/AssetInstall.java
+@@ -0,0 +1,60 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package dev.idroid.panel;
++
++import java.io.*;
++import java.util.zip.ZipEntry;
++import java.util.zip.ZipFile;
++
++/** Compare and replace bundled files without allocating their entire contents on the Java heap. */
++final class AssetInstall {
++    private static final int BUFFER = 64 * 1024;
++
++    private static int chunk(InputStream in, byte[] buf) throws IOException {
++        int n = 0;
++        while (n < buf.length) {
++            int got = in.read(buf, n, buf.length - n);
++            if (got < 0) break;
++            if (got == 0) { // progress even with a nonconforming stream
++                int b = in.read();
++                if (b < 0) break;
++                buf[n++] = (byte)b;
++            } else n += got;
++        }
++        return n;
++    }
++
++    static boolean same(InputStream a, InputStream b) throws IOException {
++        byte[] left = new byte[BUFFER], right = new byte[BUFFER];
++        for (;;) {
++            int n = chunk(a, left), m = chunk(b, right);
++            if (n != m) return false;
++            for (int i = 0; i < n; i++) if (left[i] != right[i]) return false;
++            if (n < left.length) return true;
++        }
++    }
++
++    /** Caller validates the destination's canonical path and creates its parent directory. */
++    static boolean replace(ZipFile apk, ZipEntry entry, File dst, boolean executable) throws IOException {
++        if (dst.isFile() && dst.length() == entry.getSize()) {
++            try (InputStream a = apk.getInputStream(entry); InputStream b = new FileInputStream(dst)) {
++                if (same(a, b)) return false;
++            }
++        }
++        File fresh = File.createTempFile(".idroid-asset-", ".tmp", dst.getParentFile());
++        try {
++            try (InputStream in = apk.getInputStream(entry); OutputStream out = new FileOutputStream(fresh)) {
++                byte[] buf = new byte[BUFFER];
++                int n;
++                while ((n = chunk(in, buf)) > 0) out.write(buf, 0, n);
++            }
++            if (entry.getSize() >= 0 && fresh.length() != entry.getSize()) throw new IOException("short asset: " + entry.getName());
++            // Keep guest-readable system-file permissions inside the private Android sandbox.
++            if (!fresh.setReadable(true, false)) throw new IOException("cannot mark readable: " + dst);
++            if (executable && !fresh.setExecutable(true, false)) throw new IOException("cannot mark executable: " + dst);
++            if (!fresh.renameTo(dst)) throw new IOException("cannot put " + dst + " in place");
++            return true;
++        } finally {
++            if (fresh.exists()) fresh.delete();
++        }
++    }
++}
+diff --git a/app/src/dev/idroid/panel/ExperimentalFeatures.java b/app/src/dev/idroid/panel/ExperimentalFeatures.java
+new file mode 100644
+index 0000000..7d0016e
+--- /dev/null
++++ b/app/src/dev/idroid/panel/ExperimentalFeatures.java
+@@ -0,0 +1,15 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package dev.idroid.panel;
++
++import android.content.Context;
++
++final class ExperimentalFeatures {
++    static final String APPLE = "experimental_apple_services", RENDERBOX = "experimental_renderbox_gpu";
++    static boolean enabled(Context c, String key) {
++        return c.getSharedPreferences("panel", Context.MODE_PRIVATE).getBoolean(key, false);
++    }
++    static boolean appleServices(Context c) { return enabled(c, APPLE); }
++    static void set(Context c, String key, boolean value) {
++        c.getSharedPreferences("panel", Context.MODE_PRIVATE).edit().putBoolean(key, value).apply();
++    }
++}
+diff --git a/app/src/dev/idroid/panel/Gpu.java b/app/src/dev/idroid/panel/Gpu.java
+index 1469f8a..cf22921 100644
+--- a/app/src/dev/idroid/panel/Gpu.java
++++ b/app/src/dev/idroid/panel/Gpu.java
+@@ -374,8 +374,9 @@ final class Gpu {
+             Collections.addAll(o, "--guest-env", "CA_DISABLE_PRECOMPILED_PIPELINES=1",
+                     "--guest-env", "CA_DISABLE_COMPRESSED_CG_IMAGES=1");
+         }
+-        Collections.addAll(o, "--guest-env", "RB_DISABLE_GPU=1",
+-                "--guest-env", "CA_DISABLE_COMPUTE_BLUR=1",
++        if (!Device.current(c).ios() || !ExperimentalFeatures.enabled(c, ExperimentalFeatures.RENDERBOX))
++            Collections.addAll(o, "--guest-env", "RB_DISABLE_GPU=1");
++        Collections.addAll(o, "--guest-env", "CA_DISABLE_COMPUTE_BLUR=1",
+                 "--guest-env", "CA_DISABLE_BACKDROP_COMPUTE=1");
+         // iOS draws as often as this screen refreshes, up to the rate the system allows.
+         // The fastest advertised mode can be above that (a 165 Hz mode on a panel capped
+@@ -428,34 +429,12 @@ final class Gpu {
+                 File f = new File(to, e.getName().substring(from.length()));
+                 if (!f.getCanonicalPath().startsWith(to.getCanonicalPath() + File.separator)) continue;
+                 f.getParentFile().mkdirs();
+-                try (InputStream in = apk.getInputStream(e)) {
+-                    byte[] bytes = readAll(in);
+-                    if (f.exists() && f.length() == bytes.length && java.util.Arrays.equals(bytes, readAll(f))) continue;
+-                    // A new file, not the old one written over: a process that has it mapped keeps its own.
+-                    File fresh = new File(f.getPath() + ".new");
+-                    try (OutputStream out = new FileOutputStream(fresh)) {
+-                        out.write(bytes);
+-                    }
+-                    if (!fresh.renameTo(f)) throw new IOException("cannot put " + f + " in place");
+-                }
++                AssetInstall.replace(apk, e, f, false);
+             }
+         }
+         return any;
+     }
+ 
+-    private static byte[] readAll(InputStream in) throws IOException {
+-        java.io.ByteArrayOutputStream all = new java.io.ByteArrayOutputStream();
+-        byte[] buf = new byte[65536];
+-        for (int n; (n = in.read(buf)) > 0; ) all.write(buf, 0, n);
+-        return all.toByteArray();
+-    }
+-
+-    private static byte[] readAll(File f) throws IOException {
+-        try (InputStream in = new java.io.FileInputStream(f)) {
+-            return readAll(in);
+-        }
+-    }
+-
+     /** Whether `log`, from byte `from` on (its first 64 KiB of that), says `what`. */
+     private static boolean says(File log, long from, String what) {
+         try (RandomAccessFile r = new RandomAccessFile(log, "r")) {
+diff --git a/app/src/dev/idroid/panel/GuestFiles.java b/app/src/dev/idroid/panel/GuestFiles.java
+index 5733a7e..b08c0e8 100644
+--- a/app/src/dev/idroid/panel/GuestFiles.java
++++ b/app/src/dev/idroid/panel/GuestFiles.java
+@@ -185,7 +185,9 @@ final class GuestFiles {
+                 Log.w(TAG, "no fwprep in this build: cannot register guest daemons");
+                 return;
+             }
+-            Process p = new ProcessBuilder(fwprep.getPath(), "job", "-root", root.getPath())
++            boolean apple = Device.current(c).ios() && ExperimentalFeatures.appleServices(c);
++            Process p = new ProcessBuilder(fwprep.getPath(), "job", "-root", root.getPath(),
++                    "-apple-services=" + apple)
+                     .redirectErrorStream(true)
+                     .redirectOutput(new File(root.getParentFile(), "fwprep-job.log"))
+                     .start();
+@@ -212,18 +214,7 @@ final class GuestFiles {
+                 File f = new File(to, e.getName().substring(prefix.length()));
+                 if (!f.getCanonicalPath().startsWith(to.getCanonicalPath() + File.separator)) continue;
+                 f.getParentFile().mkdirs();
+-                byte[] bytes;
+-                try (InputStream in = apk.getInputStream(e)) {
+-                    bytes = readAll(in);
+-                }
+-                if (f.exists() && f.length() == bytes.length && Arrays.equals(bytes, readAll(f))) continue;
+-                // A new file, not the old one written over: a process that has it mapped keeps its own.
+-                File fresh = new File(f.getPath() + ".new");
+-                try (OutputStream out = new FileOutputStream(fresh)) {
+-                    out.write(bytes);
+-                }
+-                if (!fresh.renameTo(f)) throw new IOException("cannot put " + f + " in place");
+-                f.setExecutable(true, false);
++                AssetInstall.replace(apk, e, f, true);
+             }
+         } catch (IOException e) {
+             Log.w(TAG, "cannot install " + prefix, e);
+diff --git a/app/src/dev/idroid/panel/SettingsActivity.java b/app/src/dev/idroid/panel/SettingsActivity.java
+index 8397a5f..c2b0b4c 100644
+--- a/app/src/dev/idroid/panel/SettingsActivity.java
++++ b/app/src/dev/idroid/panel/SettingsActivity.java
+@@ -219,6 +219,13 @@ public final class SettingsActivity extends Activity {
+             row(group(null), getString(R.string.settings_turnip_mode),
+                     getString(R.string.settings_turnip_detail, getString(mode.label)), v -> chooseTurnipMode(mode));
+         }
++        if (current.ios()) {
++            LinearLayout experimental = group(getString(R.string.experimental_title));
++            experimentalRow(experimental, ExperimentalFeatures.APPLE, R.string.experimental_apple,
++                    R.string.experimental_apple_warning);
++            experimentalRow(experimental, ExperimentalFeatures.RENDERBOX, R.string.experimental_renderbox,
++                    R.string.experimental_renderbox_warning);
++        }
+         g = group(null);
+         if (Device.current(this) == Device.PHONE)
+             row(g, getString(R.string.clip_title), getString(R.string.clip_detail), v -> GuestClipboard.menu(this));
+@@ -276,6 +283,19 @@ public final class SettingsActivity extends Activity {
+                 .show();
+     }
+ 
++    private void experimentalRow(LinearLayout group, String key, int title, int warning) {
++        boolean on = ExperimentalFeatures.enabled(this, key);
++        row(group, getString(title), getString(on ? R.string.experimental_on : R.string.experimental_off),
++                v -> {
++                    if (on) { ExperimentalFeatures.set(this, key, false); render(); }
++                    else new android.app.AlertDialog.Builder(this).setTitle(title).setMessage(warning)
++                            .setPositiveButton(android.R.string.ok, (d, w) -> {
++                                ExperimentalFeatures.set(this, key, true); render();
++                                android.widget.Toast.makeText(this, R.string.phone_next_boot, android.widget.Toast.LENGTH_LONG).show();
++                            }).setNegativeButton(android.R.string.cancel, null).show();
++                });
++    }
++
+     private void chooseGpuDriver() {
+         String[] values = {"auto", "system", "turnip"};
+         String[] labels = {getString(R.string.gpu_driver_auto), getString(R.string.gpu_driver_system), getString(R.string.gpu_driver_turnip)};
+diff --git a/gpu/host/gpu-host.cpp b/gpu/host/gpu-host.cpp
+index 12490e2..2c632b4 100644
+--- a/gpu/host/gpu-host.cpp
++++ b/gpu/host/gpu-host.cpp
+@@ -1362,27 +1362,45 @@ class Host {
+         g_verbose
+             ? std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - began).count()
+             : 0;
+-    std::lock_guard<std::mutex> hold(lock_);
+-    if (--c.calls == 0 && c.closed) c.wakes_changed.notify_all();
+-    if (g_verbose) note_call(c, rq.op, rq.selector, took);
++    CallReport report;
++    {
++      std::lock_guard<std::mutex> hold(lock_);
++      if (g_verbose) note_call(c, rq.op, rq.selector, took, report);
++      if (--c.calls == 0 && c.closed) c.wakes_changed.notify_all();
++    }
++    if (!report.calls.empty()) report_calls(report);
+     return r;
+   }
+ 
+-  // -v: once a second while a client calls, its calls by operation and selector: how many, and
+-  // how long they took here in all (lock_ held). The wait for completions is listed apart and is
+-  // in neither sum: it is the process's completion thread asleep until its next completion, which
+-  // fills every second, with the screen still or at its full rate.
+-  void note_call(Client& c, uint32_t op, uint32_t selector, uint64_t micros) {
++  // Snapshot under lock_; format and write logs without blocking other clients on stderr.
++  struct CallReport {
++    std::string name;
++    std::map<uint64_t, std::pair<uint64_t, uint64_t>> calls;
++    std::map<uint32_t, uint64_t> submits;
++    uint64_t refusals = 0;
++    double seconds = 0;
++  };
++
++  void note_call(Client& c, uint32_t op, uint32_t selector, uint64_t micros, CallReport& report) {
+     const auto now = std::chrono::steady_clock::now();
+     if (c.calls_noted.empty()) c.calls_since = now;
+     auto& one = c.calls_noted[(uint64_t{op} << 32) | selector];
+     one.first++;
+     one.second += micros;
+     if (now - c.calls_since < std::chrono::seconds(1)) return;
++    report.name = c.name;
++    report.seconds = std::chrono::duration<double>(now - c.calls_since).count();
++    report.calls.swap(c.calls_noted);
++    report.submits.swap(c.submits_noted);
++    report.refusals = c.refusal_cache_hits;
++    c.refusal_cache_hits = 0;
++  }
++
++  static void report_calls(const CallReport& report) {
+     constexpr uint64_t kAsleep = (uint64_t{gpulink::kMethod} << 32) | kRgfxAccelMethodWaitCompletions;
+     std::string all, asleep;
+     uint64_t count = 0, sum = 0;
+-    for (const auto& [key, v] : c.calls_noted) {
++    for (const auto& [key, v] : report.calls) {
+       char text[80];
+       snprintf(text, sizeof text, " %u/%#x:%llux%.1fms", static_cast<unsigned>(key >> 32),
+                static_cast<unsigned>(key & 0xffffffff), (unsigned long long)v.first, v.second / 1e3);
+@@ -1393,18 +1411,13 @@ class Host {
+       all += text;
+       count += v.first, sum += v.second;
+     }
+-    if (!c.submits_noted.empty()) all += "; submits by type";
+-    for (const auto& [type, n] : c.submits_noted) all += " " + std::to_string(type) + ":" + std::to_string(n);
+-    c.submits_noted.clear();
+-    if (c.refusal_cache_hits) {
+-      all += "; refusal cache hits " + std::to_string(c.refusal_cache_hits);
+-      c.refusal_cache_hits = 0;
+-    }
++    if (!report.submits.empty()) all += "; submits by type";
++    for (const auto& [type, n] : report.submits) all += " " + std::to_string(type) + ":" + std::to_string(n);
++    if (report.refusals) all += "; refusal cache hits " + std::to_string(report.refusals);
+     if (!all.empty() && !asleep.empty()) all += ";";
+     all += asleep;
+-    say("calls: %s: %llu in %.2f s, %.1f ms here;%s", c.name.c_str(), (unsigned long long)count,
+-        std::chrono::duration<double>(now - c.calls_since).count(), sum / 1e3, all.c_str());
+-    c.calls_noted.clear();
++    say("calls: %s: %llu in %.2f s, %.1f ms here;%s", report.name.c_str(), (unsigned long long)count,
++        report.seconds, sum / 1e3, all.c_str());
+   }
+ 
+   int32_t dispatch(Client& c, int fd, const gpulink::Request& rq, const uint8_t* struct_in,
+diff --git a/kernel/bsd.cpp b/kernel/bsd.cpp
+index 253cb55..c20a261 100644
+--- a/kernel/bsd.cpp
++++ b/kernel/bsd.cpp
+@@ -26,6 +26,7 @@
+ #include <utility>
+ 
+ #include "bsd_lock.h"
++#include "private_lock.h"
+ #include "bsd_fd.h"
+ #include "commpage.h"
+ #include "hostlink.h"
+@@ -760,12 +761,10 @@ struct RwQueue {
+ constexpr int kRwQueues = 512;
+ constexpr int64_t kRwIdleSeconds = 10;  // XNU frees a queue nobody used for this long
+ RwQueue g_rw_queues[kRwQueues];
+-std::atomic<int> g_rw_lock{0};
++PrivateLock g_rw_lock;
+ 
+-void rw_table_lock() {
+-  while (g_rw_lock.exchange(1, std::memory_order_acquire)) sched_yield();
+-}
+-void rw_table_unlock() { g_rw_lock.store(0, std::memory_order_release); }
++void rw_table_lock() { g_rw_lock.lock(); }
++void rw_table_unlock() { g_rw_lock.unlock(); }
+ 
+ // The lock's queue, made if it has none. Null when every queue has waiters.
+ RwQueue* rw_queue(uint64_t addr) {
+@@ -982,20 +981,20 @@ struct UlockWaiters {
+ };
+ constexpr int kUlockSlots = 512;
+ UlockWaiters g_ulock_waiters[kUlockSlots];
+-std::atomic<int> g_ulock_waiters_lock{0};
++PrivateLock g_ulock_waiters_lock;
+ 
+ }  // namespace
+ 
+ void reset_sync_after_fork() {
+   memobj::reset_lock_after_fork();
+   for (auto& w : g_ulock_waiters) w = {0, 0};
+-  g_ulock_waiters_lock.store(0);
++  g_ulock_waiters_lock.reset_after_fork();
+   for (auto& g : g_mutex_grants) {
+     g.addr.store(0);
+     g.grants.store(0);
+   }
+   for (auto& q : g_rw_queues) q = RwQueue{};
+-  g_rw_lock.store(0);
++  g_rw_lock.reset_after_fork();
+ }
+ 
+ namespace {
+@@ -1021,10 +1020,8 @@ Sys psynch_mutexdrop(uint64_t m) {
+   return Sys::ok(0);
+ }
+ 
+-void ulock_waiters_lock() {
+-  while (g_ulock_waiters_lock.exchange(1, std::memory_order_acquire)) sched_yield();
+-}
+-void ulock_waiters_unlock() { g_ulock_waiters_lock.store(0, std::memory_order_release); }
++void ulock_waiters_lock() { g_ulock_waiters_lock.lock(); }
++void ulock_waiters_unlock() { g_ulock_waiters_lock.unlock(); }
+ 
+ void ulock_waiter_enter(uint64_t addr) {
+   ulock_waiters_lock();
+diff --git a/kernel/private_lock.h b/kernel/private_lock.h
+new file mode 100644
+index 0000000..c9b421e
+--- /dev/null
++++ b/kernel/private_lock.h
+@@ -0,0 +1,31 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++#pragma once
++#include <atomic>
++#include <cstdint>
++#include <linux/futex.h>
++#include <sys/syscall.h>
++#include <unistd.h>
++
++namespace idroid {
++// Process-private lock. 0 = free, 1 = held, 2 = held with possible waiters.
++// Fork reset is permitted only in the new child, before starting its threads.
++class PrivateLock {
++  static_assert(std::atomic<uint32_t>::is_always_lock_free);
++  std::atomic<uint32_t> state_{0};
++ public:
++  void lock() {
++    uint32_t expected = 0;
++    if (state_.compare_exchange_strong(expected, 1, std::memory_order_acquire,
++                                       std::memory_order_relaxed)) return;
++    while (state_.exchange(2, std::memory_order_acquire) != 0) {
++      // EAGAIN/EINTR and spurious wakes all retry; the value check avoids lost wakeups.
++      syscall(SYS_futex, &state_, FUTEX_WAIT_PRIVATE, 2, nullptr, nullptr, 0);
++    }
++  }
++  void unlock() {
++    if (state_.exchange(0, std::memory_order_release) == 2)
++      syscall(SYS_futex, &state_, FUTEX_WAKE_PRIVATE, 1, nullptr, nullptr, 0);
++  }
++  void reset_after_fork() { state_.store(0, std::memory_order_relaxed); }
++};
++}  // namespace idroid
+diff --git a/tests/host/AssetInstallTest.java b/tests/host/AssetInstallTest.java
+new file mode 100644
+index 0000000..41d31a0
+--- /dev/null
++++ b/tests/host/AssetInstallTest.java
+@@ -0,0 +1,37 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package dev.idroid.panel;
++import java.io.*;
++import java.nio.file.*;
++import java.util.*;
++import java.util.zip.*;
++
++final class AssetInstallTest {
++    static void check(boolean b) { if (!b) throw new AssertionError(); }
++    public static void main(String[] args) throws Exception {
++        byte[] content = new byte[3 * 65536 + 91]; new Random(11).nextBytes(content);
++        check(AssetInstall.same(new ByteArrayInputStream(content), new ByteArrayInputStream(content)));
++        check(!AssetInstall.same(new ByteArrayInputStream(content), new ByteArrayInputStream(Arrays.copyOf(content, content.length-1))));
++        byte[] other = content.clone(); other[65536] ^= 1;
++        check(!AssetInstall.same(new ByteArrayInputStream(content), new ByteArrayInputStream(other)));
++        InputStream partial = new FilterInputStream(new ByteArrayInputStream(content)) {
++            @Override public int read(byte[] b, int off, int len) throws IOException { return super.read(b, off, Math.min(len, 7)); }
++        };
++        check(AssetInstall.same(partial, new ByteArrayInputStream(content)));
++        Path dir=Files.createTempDirectory("asset-test"); File zip=dir.resolve("asset.zip").toFile(), dest=dir.resolve("asset").toFile();
++        try {
++            try (ZipOutputStream out=new ZipOutputStream(new FileOutputStream(zip))) {
++                out.putNextEntry(new ZipEntry("test")); out.write(content); out.closeEntry();
++            }
++            try (ZipFile z=new ZipFile(zip)) {
++                ZipEntry e=z.getEntry("test");
++                check(AssetInstall.replace(z,e,dest,true));
++                check(Arrays.equals(content,Files.readAllBytes(dest.toPath())) && dest.canExecute());
++                check(!AssetInstall.replace(z,e,dest,true));
++                Files.write(dest.toPath(),other); check(AssetInstall.replace(z,e,dest,true));
++                check(Arrays.equals(content,Files.readAllBytes(dest.toPath())));
++                check(dir.toFile().list().length==2);
++            }
++        } finally { dest.delete(); zip.delete(); dir.toFile().delete(); }
++        System.out.println("PASS 10 asset checks (exact comparison, partial reads, replacement, unchanged file, cleanup)");
++    }
++}
+diff --git a/tests/host/private_lock_test.cpp b/tests/host/private_lock_test.cpp
+new file mode 100644
+index 0000000..eaf2721
+--- /dev/null
++++ b/tests/host/private_lock_test.cpp
+@@ -0,0 +1,34 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++#include "../../kernel/private_lock.h"
++#include <cassert>
++#include <chrono>
++#include <cstdio>
++#include <thread>
++#include <vector>
++#include <sys/wait.h>
++#include <time.h>
++using namespace std::chrono;
++static double cpu() { timespec ts{}; clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &ts); return ts.tv_sec + ts.tv_nsec/1e9; }
++int main() {
++  idroid::PrivateLock lock;
++  int count=0;
++  std::vector<std::thread> v;
++  for(int i=0;i<8;i++) v.emplace_back([&]{for(int j=0;j<30000;j++){lock.lock();++count;lock.unlock();}});
++  for(auto& t:v)t.join();
++  assert(count==240000);
++  puts("PASS 240000 serialized operations");
++  lock.lock();
++  std::atomic<int> waiting{0};
++  v.clear();
++  double start=cpu();
++  for(int i=0;i<8;i++) v.emplace_back([&]{waiting++;lock.lock();lock.unlock();});
++  while(waiting.load()!=8) std::this_thread::yield();
++  std::this_thread::sleep_for(milliseconds(200));
++  lock.unlock(); for(auto& t:v)t.join();
++  printf("PASS 8 blocked threads; total CPU seconds %.4f during 200ms owner hold\n",cpu()-start);
++  lock.lock();
++  pid_t p=fork(); assert(p>=0);
++  if(p==0){lock.reset_after_fork();lock.lock();lock.unlock();_exit(0);}
++  int status=0;assert(waitpid(p,&status,0)==p);assert(WIFEXITED(status)&&WEXITSTATUS(status)==0);
++  lock.unlock(); puts("PASS inherited locked state resets in child");
++}
+diff --git a/tools/fwprep/apple_services.go b/tools/fwprep/apple_services.go
+new file mode 100644
+index 0000000..826ada3
+--- /dev/null
++++ b/tools/fwprep/apple_services.go
+@@ -0,0 +1,33 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package main
++
++// Experimental restoration of firmware jobs, not emulation of Apple servers, SEP or FairPlay.
++var appleServicesLabels = map[string]bool{
++	"com.apple.appleaccountd":  true,
++	"com.apple.appleidsetupd":  true,
++	"com.apple.akd":            true,
++	"com.apple.cdpd":           true,
++	"com.apple.ind":            true,
++	"com.apple.followupd":      true,
++	"com.apple.ndoagent":       true,
++	"com.apple.devicecheckd":   true,
++	"com.apple.adid":           true,
++	"com.apple.amsengagementd": true,
++	"com.apple.amsaccountsd":   true,
++	"com.apple.appstored":      true,
++	"com.apple.itunesstored":   true,
++	"com.apple.frauddefensed":  true,
++	"com.apple.cloudd":         true,
++	"com.apple.apsd":           true,
++}
++
++func appleServiceEnabled(label string, watch, requested bool) bool {
++	return requested && !watch && appleServicesLabels[label]
++}
++
++func launchdProfileStamp(base string, watch, requested bool) string {
++	if requested && !watch {
++		return base + "apple-services-experimental\n"
++	}
++	return base
++}
+diff --git a/tools/fwprep/apple_services_test.go b/tools/fwprep/apple_services_test.go
+new file mode 100644
+index 0000000..feca609
+--- /dev/null
++++ b/tools/fwprep/apple_services_test.go
+@@ -0,0 +1,25 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package main
++
++import "testing"
++
++func TestAppleServicesPolicy(t *testing.T) {
++	for _, label := range []string{"com.apple.appstored", "com.apple.akd", "com.apple.appleaccountd", "com.apple.itunesstored", "com.apple.amsaccountsd"} {
++		if !appleServiceEnabled(label, false, true) || appleServiceEnabled(label, false, false) || appleServiceEnabled(label, true, true) {
++			t.Fatalf("wrong policy: %s", label)
++		}
++	}
++	for _, label := range []string{"com.apple.fairplayd.H2", "com.apple.watchdogd", "com.apple.SpringBoard"} {
++		if appleServiceEnabled(label, false, true) {
++			t.Fatalf("unintended change: %s", label)
++		}
++	}
++}
++func TestAppleServicesStamp(t *testing.T) {
++	if launchdProfileStamp("v\n", false, true) == launchdProfileStamp("v\n", false, false) {
++		t.Fatal("cache cannot be re-pruned")
++	}
++	if launchdProfileStamp("v\n", true, true) != "v\n" {
++		t.Fatal("watch stamp changed")
++	}
++}
+diff --git a/tools/fwprep/data.go b/tools/fwprep/data.go
+index 3d59551..34ce3a9 100644
+--- a/tools/fwprep/data.go
++++ b/tools/fwprep/data.go
+@@ -277,7 +277,9 @@ func makeDisk(root, ikernel string) error {
+ // enabled makes launchd hold their MachServices while respawning them every 10 s, stalling
+ // clients such as appstored (45 s SystemAppMigrator timeout) and generating crash loops
+ // during boot. Labels the system has disabled itself are kept.
+-func disableDaemons(dir string, watch bool) error {
++func disableDaemons(dir string, watch bool) error { return disableDaemonsMode(dir, watch, false) }
++
++func disableDaemonsMode(dir string, watch, appleServices bool) error {
+ 	if err := os.MkdirAll(dir, 0o755); err != nil {
+ 		return err
+ 	}
+@@ -297,7 +299,11 @@ func disableDaemons(dir string, watch bool) error {
+ 		delete(disabled, label)
+ 	}
+ 	for _, label := range disabledLabels(watch) {
+-		disabled[label] = true
++		if appleServiceEnabled(label, watch, appleServices) {
++			delete(disabled, label) // reverse iDroid's old override; no other overrides touched
++		} else {
++			disabled[label] = true
++		}
+ 	}
+ 	b, err := plist.MarshalIndent(disabled, plist.XMLFormat, "\t")
+ 	if err != nil {
+diff --git a/tools/fwprep/launchd.go b/tools/fwprep/launchd.go
+index 64636ef..b7577f1 100644
+--- a/tools/fwprep/launchd.go
++++ b/tools/fwprep/launchd.go
+@@ -15,7 +15,7 @@ import (
+ // Bump whenever launchdDisabledLabels, launchdDisabledAppExtensions, or
+ // launchdCoreKeepLabels changes so existing roots automatically re-prune from
+ // launchd.plist.orig on the next `fwprep data`.
+-const launchdPruneVersion = "p1-2-v11\n"
++const launchdPruneVersion = "p1-2-v12\n"
+ 
+ // Daemons disabled in /private/var/db/com.apple.xpc.launchd/disabled.plist and removed
+ // from /System/Library/xpc/launchd.plist. Covers hardware drivers absent on Android,
+@@ -371,7 +371,11 @@ var launchdCoreKeepLabels = map[string]bool{
+ // removed from LaunchDaemons (so launchd never registers their MachServices or spawns them
+ // on demand), and all other daemons lose eager RunAtLoad/KeepAlive/LaunchEvents while
+ // keeping their MachServices intact so they still launch on demand.
+-func pruneLaunchdCache(root string) error {
++func pruneLaunchdCache(root string) error { return pruneLaunchdCacheMode(root, false) }
++
++func pruneLaunchdCacheMode(root string, appleServices bool) error {
++	watch := isWatch(root)
++	stamp := launchdProfileStamp(launchdPruneVersion, watch, appleServices)
+ 	xpcDir := filepath.Join(root, "System/Library/xpc")
+ 	cachePath := filepath.Join(xpcDir, "launchd.plist")
+ 	origPath := cachePath + ".orig"
+@@ -381,7 +385,7 @@ func pruneLaunchdCache(root string) error {
+ 		return nil
+ 	}
+ 	if _, err := os.Stat(origPath); err == nil {
+-		if b, err := os.ReadFile(stampPath); err == nil && string(b) == launchdPruneVersion {
++		if b, err := os.ReadFile(stampPath); err == nil && string(b) == stamp {
+ 			return nil
+ 		}
+ 	} else if os.IsNotExist(err) {
+@@ -410,8 +414,7 @@ func pruneLaunchdCache(root string) error {
+ 		return fmt.Errorf("unmarshal launchd.plist: %w", err)
+ 	}
+ 
+-	watch := isWatch(root)
+-	pruneLaunchdDocFor(doc, watch)
++	pruneLaunchdDocMode(doc, watch, appleServices)
+ 	// iDroid's own jobs go into the same write: a cache made again from .orig never stands
+ 	// without them, whatever happens after this. (They are built for the phone's system.)
+ 	if lds, ok := doc["LaunchDaemons"].(map[string]any); ok && !watch {
+@@ -425,7 +428,7 @@ func pruneLaunchdCache(root string) error {
+ 	if err := writeFileAtomic(cachePath, out); err != nil {
+ 		return fmt.Errorf("write launchd.plist: %w", err)
+ 	}
+-	return writeFileAtomic(stampPath, []byte(launchdPruneVersion))
++	return writeFileAtomic(stampPath, []byte(stamp))
+ }
+ 
+ // On a watch the system application is Carousel, and the daemons that keep a phone in
+@@ -487,7 +490,9 @@ func disabledLabels(watch bool) []string {
+ 
+ func pruneLaunchdDoc(doc map[string]any) { pruneLaunchdDocFor(doc, false) }
+ 
+-func pruneLaunchdDocFor(doc map[string]any, watch bool) {
++func pruneLaunchdDocFor(doc map[string]any, watch bool) { pruneLaunchdDocMode(doc, watch, false) }
++
++func pruneLaunchdDocMode(doc map[string]any, watch, appleServices bool) {
+ 	if lds, ok := doc["LaunchDaemons"].(map[string]any); ok {
+ 		disabled := map[string]bool{}
+ 		for _, l := range disabledLabels(watch) {
+@@ -499,7 +504,7 @@ func pruneLaunchdDocFor(doc map[string]any, watch bool) {
+ 				continue
+ 			}
+ 			label, _ := job["Label"].(string)
+-			if launchdCoreKeepLabels[label] || launchdEagerLabels[label] || (watch && watchKeepLabels[label]) {
++			if appleServiceEnabled(label, watch, appleServices) || launchdCoreKeepLabels[label] || launchdEagerLabels[label] || (watch && watchKeepLabels[label]) {
+ 				continue
+ 			}
+ 			if disabled[label] {
+@@ -608,6 +613,7 @@ func ownJobs(root string, lds map[string]any) bool {
+ func jobCmd(args []string) error {
+ 	fl := flag.NewFlagSet("job", flag.ExitOnError)
+ 	root := fl.String("root", "", "the root")
++	appleServices := fl.Bool("apple-services", false, "experimental original Apple account/store jobs")
+ 	fl.Parse(args)
+ 	if *root == "" || fl.NArg() != 0 {
+ 		usage()
+@@ -621,10 +627,10 @@ func jobCmd(args []string) error {
+ 	// install. The disabled overrides first, then the cache, which is made again from .orig
+ 	// with iDroid's jobs in it and stamped only once written (pruneLaunchdCache does nothing
+ 	// where the stamp is this version): a step that fails leaves the next run to finish it.
+-	if err := disableDaemons(filepath.Join(*root, "private/var/db/com.apple.xpc.launchd"), isWatch(*root)); err != nil {
++	if err := disableDaemonsMode(filepath.Join(*root, "private/var/db/com.apple.xpc.launchd"), isWatch(*root), *appleServices); err != nil {
+ 		return err
+ 	}
+-	if err := pruneLaunchdCache(*root); err != nil {
++	if err := pruneLaunchdCacheMode(*root, *appleServices); err != nil {
+ 		return err
+ 	}
+ 	if err := refreshWatchCachePatches(*root); err != nil {
+diff --git a/tools/fwprep/launchd_test.go b/tools/fwprep/launchd_test.go
+index 0a4b6a6..b27d7fc 100644
+--- a/tools/fwprep/launchd_test.go
++++ b/tools/fwprep/launchd_test.go
+@@ -515,3 +515,55 @@ func TestSharingdServesTheShareSheet(t *testing.T) {
+ 		t.Error("sharingd still disabled on a root that had it so")
+ 	}
+ }
++
++// A real property-list migration: switching profiles restores firmware job definitions,
++// removes only selected iDroid overrides, and reverting disables them again.
++func TestAppleServicesProfileMigration(t *testing.T) {
++	root := t.TempDir()
++	xpc := filepath.Join(root, "System/Library/xpc")
++	db := filepath.Join(root, "private/var/db/com.apple.xpc.launchd")
++	if err := os.MkdirAll(xpc, 0755); err != nil {
++		t.Fatal(err)
++	}
++	if err := os.MkdirAll(db, 0755); err != nil {
++		t.Fatal(err)
++	}
++	job := map[string]any{"Label": "com.apple.appstored", "RunAtLoad": true, "KeepAlive": true, "MachServices": map[string]any{"com.apple.store": true}}
++	cache := filepath.Join(xpc, "launchd.plist")
++	if err := writePlist(cache, map[string]any{"LaunchDaemons": map[string]any{"store": job}}); err != nil {
++		t.Fatal(err)
++	}
++	if err := writePlist(filepath.Join(db, "disabled.plist"), map[string]any{"unrelated.test": true}); err != nil {
++		t.Fatal(err)
++	}
++	for _, on := range []bool{false, true, false} {
++		if err := disableDaemonsMode(db, false, on); err != nil {
++			t.Fatal(err)
++		}
++		if err := pruneLaunchdCacheMode(root, on); err != nil {
++			t.Fatal(err)
++		}
++		var doc, disabled map[string]any
++		raw, err := os.ReadFile(cache)
++		if err != nil {
++			t.Fatal(err)
++		}
++		if _, err = plist.Unmarshal(raw, &doc); err != nil {
++			t.Fatal(err)
++		}
++		raw, err = os.ReadFile(filepath.Join(db, "disabled.plist"))
++		if err != nil {
++			t.Fatal(err)
++		}
++		if _, err = plist.Unmarshal(raw, &disabled); err != nil {
++			t.Fatal(err)
++		}
++		got, exists := doc["LaunchDaemons"].(map[string]any)["store"]
++		if exists != on || (on && !reflect.DeepEqual(got, job)) {
++			t.Fatalf("wrong job on=%v: %#v", on, got)
++		}
++		if (disabled["com.apple.appstored"] == true) == on || disabled["unrelated.test"] != true {
++			t.Fatalf("wrong override on=%v", on)
++		}
++	}
++}
