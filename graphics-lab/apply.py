@@ -50,3 +50,52 @@ for name,dest in [('frame_state.hpp','gpu/host/frame_state.hpp'),('frame_state_t
     p=src/dest
     if p.exists(): raise RuntimeError('already applied: '+str(p))
     p.write_bytes((here/name).read_bytes())
+
+
+# Recover an Android performance hint session invalidated during a run.
+p=src/'gpu/host/frame_hint.hpp'; s=p.read_text()
+replace('if (actual_ns <= 0 || period_ns <= 0 || actual_ns >= kSecondNs) return;',
+        'if (actual_ns <= 0 || period_ns <= 0 || actual_ns >= kSecondNs || period_ns >= kSecondNs) return;')
+replace('    seams_.report(session_, reported_ns);\n    note(now, actual_ns);','''    if (seams_.report(session_, reported_ns) != 0) {
+      // A hint session can become invalid when Android changes the process state.
+      // Retry after the normal scan interval, even if the thread set did not change.
+      seams_.close(session_);
+      session_ = nullptr;
+      tids_.clear();
+      all_.clear();
+      threads_at_ = now;
+      last_report_at_ = -1;
+      say_("the frame hint: report failed; recreating session on next scan");
+      return;
+    }
+    note(now, actual_ns);''')
+p.write_text(s)
+p=src/'tests/host/framehinttest.cpp'; s=p.read_text()
+replace('int creates = 0, sets = 0, closes = 0, scans = 0;', 'int creates = 0, sets = 0, closes = 0, scans = 0;\n  int report_error = 0;')
+replace('g->reports.push_back(actual); return 0;', 'g->reports.push_back(actual); return g->report_error;')
+replace('}  // namespace\n\nint main()', '''void test_recover_failed_report() {
+  Fake fake;
+  g = &fake;
+  fake.threads = {101, 102};
+  FrameHint hint(seam_say, test_seams(), &fake);
+  hint.report(1000000, INT64_MAX);
+  check(fake.creates == 0, "invalid refresh period rejected before arithmetic");
+  hint.report(4000000, 8333333);
+  fake.report_error = -1;
+  fake.now = 100000000;
+  hint.report(4000000, 8333333);
+  check(fake.closes == 1 && fake.creates == 1, "failed report closes invalid session");
+  fake.report_error = 0;
+  fake.now += 1999999999;
+  hint.report(4000000, 8333333);
+  check(fake.creates == 1, "no retry storm before normal scan interval");
+  fake.now++;
+  hint.report(4000000, 8333333);
+  check(fake.creates == 2 && fake.reports.size() == 3, "unchanged thread set recovers after failure");
+}
+
+}  // namespace
+
+int main()''')
+replace('  test_recreate_without_set_threads();','  test_recreate_without_set_threads();\n  test_recover_failed_report();')
+p.write_text(s)
