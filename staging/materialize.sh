@@ -14,6 +14,9 @@ test -f "$target/kernel/shm.cpp"
 patch="$repo/staging/phase1.patch"
 test "$(git hash-object "$patch")" = d3c4e9481b111266ead33bf8028639f068480d96
 (cd "$target"; git apply --check --whitespace=nowarn "$patch"; git apply --whitespace=nowarn "$patch")
+camera_patch="$repo/staging/camera-clock-v2.patch"
+test "$(git hash-object "$camera_patch")" = ef50a20ad9187b2b39d8709432ddbe4d3b527469
+(cd "$target"; git apply --check --whitespace=nowarn "$camera_patch"; git apply --whitespace=nowarn "$camera_patch")
 chmod +x "$target"/scripts/*.sh
 test -f "$target/gpu/patches/metal2vulkan/0037-Cache-Vulkan-image-format-capability-queries.patch"
 echo "Prepared phase 1 source (no APK build)"

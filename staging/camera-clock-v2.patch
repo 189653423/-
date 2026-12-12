@@ -1,0 +1,280 @@
+diff --git a/kernel/bsd.cpp b/kernel/bsd.cpp
+--- a/kernel/bsd.cpp
++++ b/kernel/bsd.cpp
+@@ -170,11 +170,35 @@
+     close(fd);
+     return Sys::fail(d::EACCES_);
+   }
+-  const ssize_t sent = send(fd, &stream, sizeof(stream), MSG_NOSIGNAL);
+-  if (sent != sizeof(stream)) {
+-    const int err = sent < 0 ? errno : EIO;
+-    close(fd);
+-    return Sys::fail(d::err(err));
++  // v2 carries a pair of clock samples: Android BOOTTIME and guest mach time in ns.
++  // Old camera providers use the original one-byte handshake, unchanged.
++  uint8_t hello[17] = {stream};
++  size_t hello_size = 1;
++  if (stream == 9 || stream == 11) {
++    timespec before{}, after{};
++    if (clock_gettime(CLOCK_BOOTTIME, &before) != 0) {
++      close(fd); return Sys::fail(d::EIO_);
++    }
++    const uint64_t ticks = commpage::absolute_time();
++    if (clock_gettime(CLOCK_BOOTTIME, &after) != 0) {
++      close(fd); return Sys::fail(d::EIO_);
++    }
++    const auto ns = [](timespec t) { return uint64_t(t.tv_sec) * 1000000000ull + uint64_t(t.tv_nsec); };
++    const uint64_t host_ns = ns(before) + (ns(after) - ns(before)) / 2;
++    const uint64_t guest_ns = ticks / commpage::kTimebaseDenom * commpage::kTimebaseNumer +
++        ticks % commpage::kTimebaseDenom * commpage::kTimebaseNumer / commpage::kTimebaseDenom;
++    memcpy(hello + 1, &host_ns, 8);
++    memcpy(hello + 9, &guest_ns, 8);
++    hello_size = sizeof(hello);
++  }
++  for (size_t offset = 0; offset < hello_size;) {
++    const ssize_t sent = send(fd, hello + offset, hello_size - offset, MSG_NOSIGNAL);
++    if (sent < 0 && errno == EINTR) continue;
++    if (sent <= 0) {
++      const int err = sent < 0 ? errno : EIO;
++      close(fd); return Sys::fail(d::err(err));
++    }
++    offset += static_cast<size_t>(sent);
+   }
+   if ((flags & O_NONBLOCK) && fcntl(fd, F_SETFL, O_NONBLOCK) != 0) {
+     const int err = errno;
+@@ -257,6 +281,8 @@
+   }
+   if (!strcmp(host_path, "/dev/idroid-camera-stream")) return open_camera(lflags, 5);
+   if (!strcmp(host_path, "/dev/idroid-camera-front-stream")) return open_camera(lflags, 7);
++  if (!strcmp(host_path, "/dev/idroid-camera-stream-v2")) return open_camera(lflags, 9);
++  if (!strcmp(host_path, "/dev/idroid-camera-front-stream-v2")) return open_camera(lflags, 11);
+   if (!strcmp(host_path, "/dev/idroid-haptic")) return open_haptic(lflags);
+   if (!strcmp(host_path, hostlink::kAudioDevice)) {
+     // The speaker is the audio server's alone: the volume link's owner is whoever holds it,
+diff --git a/app/src/dev/idroid/panel/CameraLink.java b/app/src/dev/idroid/panel/CameraLink.java
+--- a/app/src/dev/idroid/panel/CameraLink.java
++++ b/app/src/dev/idroid/panel/CameraLink.java
+@@ -20,6 +20,8 @@
+ import android.net.LocalSocket;
+ import android.net.LocalSocketAddress;
+ import android.os.Build;
++import android.os.SystemClock;
++import java.io.DataInputStream;
+ import android.os.Handler;
+ import android.os.HandlerThread;
+ import android.util.Log;
+@@ -49,9 +51,11 @@
+     private static final class Client {
+         final LocalSocket socket;
+         final boolean front;
+-        Client(LocalSocket socket, boolean front) {
++        final CameraClock clock;
++        Client(LocalSocket socket, boolean front, CameraClock clock) {
+             this.socket = socket;
+             this.front = front;
++            this.clock = clock;
+         }
+     }
+ 
+@@ -69,6 +73,7 @@
+     private Integer cameraRotation;
+     private boolean previewShot;
+     private int copyRotation;
++    private boolean realtimeClock;
+ 
+     CameraLink(Activity activity) throws IOException {
+         this.activity = activity;
+@@ -118,10 +123,18 @@
+         try (LocalSocket socket = peer) {
+             if (socket.getPeerCredentials().getUid() != android.os.Process.myUid()) return;
+             socket.setSoTimeout(5000);
+-            int mode = socket.getInputStream().read();
+-            if (mode != 5 && mode != 7) return;
++            DataInputStream input = new DataInputStream(socket.getInputStream());
++            int mode = input.read();
++            if (mode != 5 && mode != 7 && mode != 9 && mode != 11) return;
++            CameraClock clock = null;
++            if (mode == 9 || mode == 11) {
++                long host = Long.reverseBytes(input.readLong());
++                long guest = Long.reverseBytes(input.readLong());
++                if (host <= 0 || guest <= 0) return;
++                clock = new CameraClock(host, guest);
++            }
+             socket.setSoTimeout(0);
+-            client = new Client(socket, mode == 7);
++            client = new Client(socket, mode == 7 || mode == 11, clock);
+             Client previous;
+             synchronized (this) {
+                 if (closed) return;
+@@ -184,6 +197,9 @@
+                         camera = device;
+                         cameraRotation = rotation;
+                         copyRotation = softwareRotation;
++                        realtimeClock = Integer.valueOf(CameraCharacteristics.SENSOR_INFO_TIMESTAMP_SOURCE_REALTIME)
++                                .equals(info.get(CameraCharacteristics.SENSOR_INFO_TIMESTAMP_SOURCE));
++                        Log.i("iDroidCamera", "Camera clock synchronized=" + (client.clock != null && realtimeClock));
+                         startPreview(client, sizes, info);
+                     }
+                     @Override public void onDisconnected(CameraDevice device) {
+@@ -368,6 +384,7 @@
+ 
+     private ImageReader makeReader(Client client, OutputStream out, Size size, int tag) {
+         int width = size.getWidth(), height = size.getHeight(), rotation = copyRotation;
++        final boolean realtime = realtimeClock;
+         int payload = 1 + Long.BYTES;
+         byte[] frame = new byte[payload + width * height * 3 / 2];
+         byte[] row = new byte[width];
+@@ -376,6 +393,7 @@
+         ImageReader images = ImageReader.newInstance(width, height, ImageFormat.YUV_420_888, 3);
+         images.setOnImageAvailableListener(new ImageReader.OnImageAvailableListener() {
+             private boolean sending;
++            private long lastTimestamp;
+ 
+             @Override public void onImageAvailable(ImageReader source) {
+                 if (current != client || (source != reader && source != stillReader)) return;
+@@ -383,7 +401,13 @@
+                 try (Image image = tag == 1 ? source.acquireNextImage() : source.acquireLatestImage()) {
+                     // Always drain preview buffers, even while the guest is busy consuming the last frame.
+                     if (image == null || sending) return;
+-                    header.putLong(1, image.getTimestamp());
++                    long raw = image.getTimestamp();
++                    if (raw <= lastTimestamp) return;
++                    long pts = client.clock == null ? raw : client.clock.encode(raw,
++                            SystemClock.elapsedRealtimeNanos(), realtime);
++                    if (pts == 0) return;
++                    lastTimestamp = raw;
++                    header.putLong(1, pts);
+                     Image.Plane[] planes = image.getPlanes();
+                     copyPlane(planes[0], frame, payload, width, height, 1, row, rotation);
+                     copyPlane(planes[1], frame, payload + width * height, width / 2, height / 2, 2, row, rotation);
+@@ -392,6 +416,10 @@
+                         frame[0] = (byte) (previewShot ? 1 : 0);
+                         previewShot = false;
+                     }
++                } catch (RuntimeException e) {
++                    Log.w("iDroidCamera", "Invalid or closed capture buffer", e);
++                    disconnect(client.socket);
++                    return;
+                 }
+                 sending = true;
+                 sender.post(() -> {
+diff --git a/app/src/dev/idroid/panel/CameraClock.java b/app/src/dev/idroid/panel/CameraClock.java
+new file mode 100644
+--- /dev/null
++++ b/app/src/dev/idroid/panel/CameraClock.java
+@@ -0,0 +1,23 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package dev.idroid.panel;
++
++/** Camera2 REALTIME timestamps are elapsed-realtime nanoseconds; the guest
++ * host clock is sampled by ikernel. The high bit marks synchronized PTS. */
++final class CameraClock {
++    private final long hostBoot, guest;
++    CameraClock(long hostBoot, long guest) {
++        if (hostBoot <= 0 || guest <= 0) throw new IllegalArgumentException("invalid clock sample");
++        this.hostBoot = hostBoot;
++        this.guest = guest;
++    }
++    long encode(long capture, long now, boolean realtime) {
++        if (capture <= 0) return 0;
++        // Unknown camera clocks must remain relative, not pretend to be synchronized.
++        if (!realtime) return capture;
++        if (now <= 0 || capture > now || now - capture > 5_000_000_000L) return 0;
++        try {
++            long pts = Math.addExact(guest, Math.subtractExact(capture, hostBoot));
++            return pts > 0 ? Long.MIN_VALUE + pts : 0;
++        } catch (ArithmeticException invalid) { return 0; }
++    }
++}
+diff --git a/guest/camera/provider.m b/guest/camera/provider.m
+--- a/guest/camera/provider.m
++++ b/guest/camera/provider.m
+@@ -13,6 +13,7 @@
+ #include <poll.h>
+ #include <pthread.h>
+ #include <stdio.h>
++#include <stdint.h>
+ #include <sys/socket.h>
+ #include <time.h>
+ #include <unistd.h>
+@@ -552,11 +553,18 @@
+           }
+           int64_t ts;
+           memcpy(&ts, buf, sizeof(ts));
+-          if (!first) {
+-            first = ts;
+-            base = CMClockGetTime(CMClockGetHostTimeClock());
++          CMTime pts;
++          if (ts < 0) {
++            // v2: the clock sample maps the capture instant to this guest's mach clock.
++            pts = CMTimeMake((int64_t)((uint64_t)ts & INT64_MAX), 1000000000);
++          } else {
++            // Legacy/UNKNOWN timestamp-source camera: relative only, not AR synchronized.
++            if (!first) {
++              first = ts;
++              base = CMClockGetTime(CMClockGetHostTimeClock());
++            }
++            pts = CMTimeAdd(base, CMTimeMake(ts - first, 1000000000));
+           }
+-          CMTime pts = CMTimeAdd(base, CMTimeMake(ts - first, 1000000000));
+           CVBufferSetAttachment(pixel, kCVImageBufferYCbCrMatrixKey,
+                                 kCVImageBufferYCbCrMatrix_ITU_R_601_4,
+                                 kCVAttachmentMode_ShouldPropagate);
+@@ -633,8 +641,11 @@
+   uint64_t expectedSession = state->session;
+   pthread_mutex_unlock(&state->lock);
+ 
+-  int fd = open(front ? "/dev/idroid-camera-front-stream" : "/dev/idroid-camera-stream",
++  int fd = open(front ? "/dev/idroid-camera-front-stream-v2" : "/dev/idroid-camera-stream-v2",
+                 O_RDWR | O_CLOEXEC);
++  if (fd < 0 && (errno == ENOENT || errno == ENXIO || errno == ENODEV))
++    fd = open(front ? "/dev/idroid-camera-front-stream" : "/dev/idroid-camera-stream",
++              O_RDWR | O_CLOEXEC);
+   if (fd < 0) {
+     perror("camera-provider open");
+     return -12780;
+diff --git a/tests/host/CameraClockTest.java b/tests/host/CameraClockTest.java
+new file mode 100644
+--- /dev/null
++++ b/tests/host/CameraClockTest.java
+@@ -0,0 +1,25 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++package dev.idroid.panel;
++
++public final class CameraClockTest {
++    static void eq(long a, long b) { if (a != b) throw new AssertionError(a + " != " + b); }
++    public static void main(String[] args) {
++        long host = 20_000_000_000L, guest = 2_000_000_000L;
++        CameraClock clock = new CameraClock(host, guest);
++        eq(clock.encode(host, host, true), Long.MIN_VALUE + guest);
++        eq(clock.encode(host + 40_000_000, host + 200_000_000, true), Long.MIN_VALUE + guest + 40_000_000);
++        eq(clock.encode(host + 40_000_000, host + 50_000_000, true), clock.encode(host + 40_000_000, host + 200_000_000, true));
++        eq(clock.encode(host - 100_000_000, host, true), Long.MIN_VALUE + guest - 100_000_000);
++        eq(clock.encode(host - guest, host, true), 0);
++        eq(clock.encode(host + 1, host, true), 0);
++        eq(clock.encode(host - 6_000_000_000L, host, true), 0);
++        eq(clock.encode(100, host, false), 100);
++        eq(clock.encode(0, host, false), 0);
++        eq(new CameraClock(1, Long.MAX_VALUE).encode(2, 2, true), 0);
++        for (int i=1; i<=100000; i++) {
++            long sample=host+i*10_000L;
++            eq(clock.encode(sample, sample+300_000_000L, true), Long.MIN_VALUE+guest+i*10_000L);
++        }
++        System.out.println("CameraClock: 100010 clock assertions passed");
++    }
++}
+diff --git a/scripts/test-stability-host.sh b/scripts/test-stability-host.sh
+--- a/scripts/test-stability-host.sh
++++ b/scripts/test-stability-host.sh
+@@ -18,8 +18,8 @@
+ mkdir -p "$out/java"
+ javac --release 8 -Xlint:all -Xlint:-options -d "$out/java" \
+   "$j/AssetInstall.java" "$j/PanelOutput.java" "$j/TorchLinkState.java" "$j/InstallJobs.java" \
+-  "$j/AudioDrain.java" "$j/DriverOrder.java" "$j/ProcSample.java" \
+-  tests/host/{AssetInstallTest,PanelOutputTest,TorchLinkTest,InstallJobsTest,StabilityTest}.java
+-for t in AssetInstallTest PanelOutputTest TorchLinkTest InstallJobsTest StabilityTest; do
++  "$j/AudioDrain.java" "$j/DriverOrder.java" "$j/ProcSample.java" "$j/CameraClock.java" \
++  tests/host/{AssetInstallTest,PanelOutputTest,TorchLinkTest,InstallJobsTest,StabilityTest,CameraClockTest}.java
++for t in AssetInstallTest PanelOutputTest TorchLinkTest InstallJobsTest StabilityTest CameraClockTest; do
+   timeout 30 java -cp "$out/java" "dev.idroid.panel.$t"
+ done
