@@ -101,6 +101,80 @@ replace('  test_recreate_without_set_threads();','  test_recreate_without_set_th
 p.write_text(s)
 
 
+# A failed update of the ADPF target can invalidate the session too. Do not
+# send a binder request on every subsequent frame, or report against a stale target.
+p=src/'gpu/host/frame_hint.hpp'; s=p.read_text()
+replace('''    if (effective_target != target_ns_ && seams_.update_target(session_, effective_target) == 0)
+      target_ns_ = effective_target;''','''    if (effective_target != target_ns_) {
+      if (seams_.update_target(session_, effective_target) != 0) {
+        invalidate_session(now, "target update failed");
+        return;
+      }
+      target_ns_ = effective_target;
+    }''')
+replace('''      seams_.close(session_);
+      session_ = nullptr;
+      tids_.clear();
+      all_.clear();
+      threads_at_ = now;
+      last_report_at_ = -1;
+      say_("the frame hint: report failed; recreating session on next scan");''',
+'''      invalidate_session(now, "report failed");''')
+replace('''  // What a test leaves out: the platform's own.
+''','''  // Both reporting and changing the target can fail when Android invalidates
+  // a session. Recover at the ordinary scan interval, even with unchanged TIDs.
+  void invalidate_session(int64_t now, const char* reason) {
+    seams_.close(session_);
+    session_ = nullptr;
+    tids_.clear();
+    all_.clear();
+    threads_at_ = now;
+    last_report_at_ = -1;
+    say_("the frame hint: %s; recreating session on next scan", reason);
+  }
+
+  // What a test leaves out: the platform's own.
+''')
+p.write_text(s)
+p=src/'tests/host/framehinttest.cpp'; s=p.read_text()
+replace('  int report_error = 0;', '  int report_error = 0, target_error = 0;')
+replace('g->targets.push_back(target); return 0;', 'g->targets.push_back(target); return g->target_error;')
+replace('}  // namespace\n\nint main()', '''void test_recover_failed_target_change() {
+  Fake fake;
+  g = &fake;
+  fake.threads = {101, 102};
+  FrameHint hint(seam_say, test_seams(), &fake);
+  hint.report(4000000, 8333333);
+  check(fake.creates == 1 && fake.targets.size() == 1 && fake.reports.size() == 1,
+        "valid initial session");
+  fake.now = 100000000;
+  fake.target_error = -1;
+  hint.report(4000000, 16666667);
+  check(fake.closes == 1 && fake.targets.size() == 2 && fake.reports.size() == 1,
+        "failed refresh target closes invalid session without stale report");
+  for (int i = 0; i < 119; ++i) {
+    fake.now += 8333333;
+    hint.report(4000000, 16666667);
+  }
+  check(fake.creates == 1 && fake.targets.size() == 2 && fake.reports.size() == 1,
+        "no per-frame target retry or stale report");
+  fake.target_error = 0;
+  fake.now = 2099999999;
+  hint.report(4000000, 16666667);
+  check(fake.creates == 1, "target failure honors scan interval");
+  fake.now++;
+  hint.report(4000000, 16666667);
+  check(fake.creates == 2 && fake.targets.size() == 3 && fake.targets.back() == 12500000 &&
+        fake.reports.size() == 2, "target and reporting recover with unchanged TIDs");
+}
+
+}  // namespace
+
+int main()''')
+replace('  test_recover_failed_report();', '  test_recover_failed_report();\n  test_recover_failed_target_change();')
+p.write_text(s)
+
+
 # A late control-ring reply may not invalidate a newer accepted present.
 p=src/'gpu/host/gpu-host.cpp'; s=p.read_text()
 replace('if (surface == refused_surface_) return kIOReturnUnsupported;', 'if (refused_surface_.refused(surface)) return kIOReturnUnsupported;')
