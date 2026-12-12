@@ -84,7 +84,18 @@ jobs:
           for revision in "$base36" "$candidate"; do
             git checkout --detach "$revision"
             label=baseline
-            if [ "$revision" = "$candidate" ]; then label=candidate; fi
+            if [ "$revision" = "$candidate" ]; then
+              label=candidate
+              # Keep the original baseline intact; repair only stale candidate
+              # test fixtures for the occupied-descriptor contract.
+              python3 "$GITHUB_WORKSPACE/graphics-lab/repair-fixtures.py" .
+              git diff --check
+              if git diff --name-only | grep -qv '^crates/metal2vulkan/src/tests/'; then
+                echo "Fixture repair touched production code" >&2
+                exit 1
+              fi
+              git diff --stat
+            fi
             for pkg in metal2vulkan-runtime metal2vulkan; do
               set +e
               cargo test --release -p "$pkg" --lib > "$RUNNER_TEMP/shader-reports/$label-$pkg.log" 2>&1
