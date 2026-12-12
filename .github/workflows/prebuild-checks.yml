@@ -1,0 +1,113 @@
+name: Stability prebuild checks (no APK)
+on:
+  push:
+    branches: [stability-prebuild]
+    paths: ['staging/**', 'perf-lab/**', '.github/workflows/prebuild-checks.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  host:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Reconstruct and verify all staged patches
+        run: bash staging/materialize.sh "$RUNNER_TEMP/idroid-src"
+      - name: Java and C/C++ regressions
+        run: |
+          cd "$RUNNER_TEMP/idroid-src"
+          mkdir -p /tmp/test-java
+          javac --release 8 -d /tmp/test-java app/src/dev/idroid/panel/PanelOutput.java tests/host/PanelOutputTest.java
+          java -cp /tmp/test-java dev.idroid.panel.PanelOutputTest
+          c++ -std=c++20 -O2 -Wall -Wextra -pthread tests/host/gpu_reply_waiter_test.cpp -o /tmp/gpu-test
+          timeout 30 /tmp/gpu-test
+          c++ -std=c++20 -O2 -Wall -Wextra -pthread tests/host/shm_pages_test.cpp kernel/shm.cpp -o /tmp/shm-test
+          timeout 30 /tmp/shm-test
+          c++ -std=c++20 -O2 -Wall -Wextra -pthread tests/host/private_lock_test.cpp -o /tmp/lock-test
+          timeout 30 /tmp/lock-test
+          cc -std=c11 -O2 -Wall -Wextra -pthread tests/host/dns_pending_test.c -o /tmp/dns-test
+          timeout 30 /tmp/dns-test
+      - name: Java regression suites
+        run: |
+          cd "$RUNNER_TEMP/idroid-src"
+          A=app/src/dev/idroid/panel
+          javac --release 8 -d /tmp/test-java "$A/AudioDrain.java" "$A/DriverOrder.java" "$A/ProcSample.java" tests/host/StabilityTest.java "$A/AssetInstall.java" tests/host/AssetInstallTest.java "$A/InstallJobs.java" tests/host/InstallJobsTest.java "$A/TorchLinkState.java" tests/host/TorchLinkTest.java
+          for t in StabilityTest AssetInstallTest InstallJobsTest TorchLinkTest; do java -cp /tmp/test-java dev.idroid.panel.$t; done
+  firmware:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - run: bash staging/materialize.sh "$RUNNER_TEMP/idroid-src"
+      - uses: actions/setup-go@v6
+        with:
+          go-version: '1.26.0'
+          cache: false
+      - name: Full firmware-tool unit tests
+        run: |
+          cd "$RUNNER_TEMP/idroid-src/tools/fwprep"
+          go version
+          go vet ./...
+          go test ./...
+  gpu:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@v4
+      - run: bash staging/materialize.sh "$RUNNER_TEMP/idroid-src"
+      - name: Apply actual iDroid GPU patch series
+        run: |
+          cd "$RUNNER_TEMP/idroid-src"
+          scripts/gpu-sources.sh metal2vulkan
+          python3 experiments/cache-vulkan-image-queries.py work/src/metal2vulkan
+      - name: Complete runtime unit tests (not an APK)
+        run: |
+          cd "$RUNNER_TEMP/idroid-src/work/src/metal2vulkan"
+          cargo test -p metal2vulkan-runtime --lib
+      - name: Translator unit tests
+        run: |
+          cd "$RUNNER_TEMP/idroid-src/work/src/metal2vulkan"
+          cargo test -p metal2vulkan --lib
+      - name: Software Vulkan driver smoke test
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y mesa-vulkan-drivers vulkan-tools
+          vulkaninfo --summary
+          cd "$RUNNER_TEMP/idroid-src/work/src/metal2vulkan"
+          RUSTFLAGS='--cfg m2v_cpu_icd' cargo test -p metal2vulkan-runtime --lib tests::floor::every_device_the_loader_lists_is_above_the_floor -- --nocapture
+  arm-build-tests:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - run: bash staging/materialize.sh "$RUNNER_TEMP/idroid-src"
+      - name: Cross-compile ARM64 test executables only
+        run: |
+          cd "$RUNNER_TEMP/idroid-src"
+          export ANDROID_NDK="$ANDROID_HOME/ndk/29.0.14206865"
+          if [ ! -d "$ANDROID_NDK" ]; then
+            "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;29.0.14206865"
+          fi
+          scripts/test-host.sh build
+          mkdir -p "$RUNNER_TEMP/arm-tests"
+          cp build/host/*test "$RUNNER_TEMP/arm-tests/"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: arm64-host-tests
+          path: ${{ runner.temp }}/arm-tests
+          if-no-files-found: error
+  arm-run-tests:
+    needs: arm-build-tests
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 15
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: arm64-host-tests
+          path: arm-tests
+      - name: Run test executables on real ARM64 CPU
+        run: |
+          uname -m
+          chmod +x arm-tests/*
+          for exe in arm-tests/*; do echo "=== $exe ==="; timeout 60 "$exe"; done
