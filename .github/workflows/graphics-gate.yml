@@ -26,7 +26,11 @@ jobs:
           /tmp/frame-ubsan
           c++ -std=c++20 -O2 -Wall -Wextra -Werror -pthread tests/host/framehinttest.cpp -ldl -o /tmp/frame-hint
           /tmp/frame-hint
-          c++ -std=c++20 -O2 -Wall -Wextra -Werror tests/host/iosurfacetest.cpp kernel/iosurface.cpp -o /tmp/iosurface-test
+      - name: IOSurface layout tests against real ARM64 kernel source
+        if: matrix.runner == 'ubuntu-24.04-arm'
+        run: |
+          cd "$RUNNER_TEMP/idroid-src"
+          c++ -std=c++20 -O2 -Wall -Wextra -Werror -Wno-unused-parameter tests/host/iosurfacetest.cpp kernel/iosurface.cpp -o /tmp/iosurface-test
           /tmp/iosurface-test
           c++ -std=c++20 -O1 -g -fsanitize=undefined -fno-sanitize-recover=all tests/host/iosurfacetest.cpp kernel/iosurface.cpp -o /tmp/iosurface-ubsan
           /tmp/iosurface-ubsan
@@ -47,6 +51,7 @@ jobs:
           export ANDROID_NDK="$ANDROID_HOME/ndk/29.0.14206865"
           if [ ! -d "$ANDROID_NDK" ]; then "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;29.0.14206865"; fi
           (cd work/src/reims-vgpu; rustup toolchain install; rustup target add aarch64-linux-android)
+          scripts/build.sh
           scripts/build-gpu.sh lib host
           test -s build/gpu/host/bin/gpu-host
   shader:
