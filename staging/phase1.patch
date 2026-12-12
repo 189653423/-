@@ -946,7 +946,7 @@ index 0000000..013c617
 +}
 diff --git a/gpu/patches/metal2vulkan/0037-Cache-Vulkan-image-format-capability-queries.patch b/gpu/patches/metal2vulkan/0037-Cache-Vulkan-image-format-capability-queries.patch
 new file mode 100644
-index 0000000..aec5d93
+index 0000000..535aa3d
 --- /dev/null
 +++ b/gpu/patches/metal2vulkan/0037-Cache-Vulkan-image-format-capability-queries.patch
 @@ -0,0 +1,214 @@
@@ -960,7 +960,7 @@ index 0000000..aec5d93
 + 1 file changed, 167 insertions(+), 7 deletions(-)
 +
 +diff --git a/crates/metal2vulkan-runtime/src/device.rs b/crates/metal2vulkan-runtime/src/device.rs
-+index 283413eea289e8967ae24e2a23bdd94c8109bde6..2a55026d81a88b6d08e27fd36d8e6e93f4ab358e 100644
++index 283413eea289e8967ae24e2a23bdd94c8109bde6..5d69730ebd90ffc506b223c23ddda2444bae35c3 100644
 +--- a/crates/metal2vulkan-runtime/src/device.rs
 ++++ b/crates/metal2vulkan-runtime/src/device.rs
 +@@ -247,6 +247,7 @@
@@ -1050,9 +1050,9 @@ index 0000000..aec5d93
 ++                if list.p_view_formats.is_null() {
 ++                    return None;
 ++                }
-++                // SAFETY: valid Vulkan list has this many live format entries.
-++                let views = unsafe { std::slice::from_raw_parts(list.p_view_formats, n) };
-++                for (out, format) in key.views.iter_mut().zip(views) {
+++                // SAFETY: caller-owned CPU array has n live entries, n is bounded above.
+++                for (i, out) in key.views.iter_mut().take(n).enumerate() {
+++                    let format = unsafe { *list.p_view_formats.add(i) };
 ++                    *out = format.as_raw();
 ++                }
 ++            }

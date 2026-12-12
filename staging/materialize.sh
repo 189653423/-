@@ -12,7 +12,7 @@ tar -xzf "$archive" -C "$target"
 test -f "$target/app/AndroidManifest.xml"
 test -f "$target/kernel/shm.cpp"
 patch="$repo/staging/phase1.patch"
-test "$(git hash-object "$patch")" = 736b2f71bd99bc8f025367d4996485ca6786646d
+test "$(git hash-object "$patch")" = d3c4e9481b111266ead33bf8028639f068480d96
 (cd "$target"; git apply --check --whitespace=nowarn "$patch"; git apply --whitespace=nowarn "$patch")
 chmod +x "$target"/scripts/*.sh
 test -f "$target/gpu/patches/metal2vulkan/0037-Cache-Vulkan-image-format-capability-queries.patch"
