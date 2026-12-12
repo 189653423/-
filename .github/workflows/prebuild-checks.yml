@@ -57,19 +57,22 @@ jobs:
       - uses: actions/checkout@v4
       - run: bash staging/materialize.sh "$RUNNER_TEMP/idroid-src"
       - name: Apply actual iDroid GPU patch series
+        id: gpu_patches
         run: |
           cd "$RUNNER_TEMP/idroid-src"
           scripts/gpu-sources.sh metal2vulkan
-          python3 experiments/cache-vulkan-image-queries.py work/src/metal2vulkan
+          test "$(git -C work/src/metal2vulkan rev-list --count refs/idroid/base..HEAD)" = 37
       - name: Complete runtime unit tests (not an APK)
         run: |
           cd "$RUNNER_TEMP/idroid-src/work/src/metal2vulkan"
           cargo test -p metal2vulkan-runtime --lib
       - name: Translator unit tests
+        if: ${{ !cancelled() && steps.gpu_patches.outcome == 'success' }}
         run: |
           cd "$RUNNER_TEMP/idroid-src/work/src/metal2vulkan"
           cargo test -p metal2vulkan --lib
       - name: Software Vulkan driver smoke test
+        if: ${{ !cancelled() && steps.gpu_patches.outcome == 'success' }}
         run: |
           sudo apt-get update -q
           sudo apt-get install -y mesa-vulkan-drivers vulkan-tools
