@@ -12,7 +12,7 @@ int main(void){@autoreleasepool{
  for(int i=0;i<60;i++){@autoreleasepool{
  LSApplicationWorkspace *w=[NSClassFromString(@"LSApplicationWorkspace") defaultWorkspace];
  if(i%6==0)printf("attempt %d workspace=%d\n",i,w!=nil);
- if(w){if(![w applicationIsInstalled:ident]&&i%6==0){puts("rebuilding application database");BOOL rebuilt=[w _LSPrivateRebuildApplicationDatabasesForSystemApps:YES internal:NO user:NO];printf("rebuilt=%d\n",rebuilt);}
- if([w applicationIsInstalled:ident]&&[w openApplicationWithBundleID:ident]){puts("launch accepted");return 0;}}
+ if(w){puts("querying registration");BOOL installed=[w applicationIsInstalled:ident];printf("installed=%d\n",installed);if(!installed&&i%6==0){puts("rebuilding application database");BOOL rebuilt=[w _LSPrivateRebuildApplicationDatabasesForSystemApps:YES internal:NO user:NO];printf("rebuilt=%d\n",rebuilt);}
+ puts("requesting application launch");if([w applicationIsInstalled:ident]&&[w openApplicationWithBundleID:ident]){puts("launch accepted");return 0;}}
  }sleep(3);}puts("launch failed");return 1;
 }}

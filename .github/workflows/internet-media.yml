@@ -49,6 +49,7 @@ jobs:
           xcrun --sdk iphoneos clang -arch arm64e -miphoneos-version-min=16.0 -O1 -fobjc-arc -framework Foundation -framework CoreServices "$GITHUB_WORKSPACE/media-lab/launchprobe.m" -o build/guest/launchprobe
           codesign -fs - --entitlements guest/installer/entitlements.plist build/guest/launchprobe
           xcrun --sdk iphoneos clang -arch arm64e -miphoneos-version-min=16.0 -O1 -fobjc-arc -framework Foundation -framework AVFoundation -framework VideoToolbox -framework CoreMedia -framework CoreVideo "$GITHUB_WORKSPACE/media-lab/decodeprobe.m" -o build/guest/decodeprobe
+          xcrun --sdk iphoneos clang -arch arm64e -miphoneos-version-min=16.0 -O1 -fobjc-arc -framework Foundation -framework VideoToolbox -framework CoreMedia -framework CoreVideo "$GITHUB_WORKSPACE/media-lab/rawdecode.m" -o build/guest/rawdecode
           scripts/build-dns.sh
           cp build/guest-dns/idroid-dns build/guest/
           tar -cf "$RUNNER_TEMP/media-guest.tar" -C build/guest .
@@ -118,7 +119,8 @@ jobs:
           cd "$RUNNER_TEMP/web-fixture"
           cp "$GITHUB_WORKSPACE/media-lab/index.html" .
           echo '{"value":42}' > payload.json
-          ffmpeg -hide_banner -loglevel error -f lavfi -i testsrc2=size=320x180:rate=24 -t 6 -c:v libx264 -pix_fmt yuv420p -g 24 -movflags +faststart -an clip.mp4
+          ffmpeg -hide_banner -loglevel error -f lavfi -i testsrc2=size=320x180:rate=24 -t 6 -c:v libx264 -pix_fmt yuv420p -g 24 -bf 0 -x264-params aud=1 -movflags +faststart -an clip.mp4
+          python3 "$GITHUB_WORKSPACE/media-lab/pack_h264.py" clip.mp4 clip.idh
           ffmpeg -hide_banner -loglevel error -i clip.mp4 -c copy -hls_time 1 -hls_playlist_type vod -hls_segment_filename 'part%02d.ts' clip.m3u8
           python3 "$GITHUB_WORKSPACE/media-lab/server.py" "$PWD" > "$RUNNER_TEMP/http.log" 2>&1 &
           echo "$!" > "$RUNNER_TEMP/server.pid"
@@ -136,6 +138,16 @@ jobs:
           cp "$RUNNER_TEMP/web-fixture/clip.mp4" "$root/private/var/tmp/idroid-clip.mp4"
           timeout 90 scripts/run.sh /usr/local/bin/decodeprobe /private/var/tmp/idroid-clip.mp4 2>&1 | tee "$RUNNER_TEMP/decode.log"
           grep -q '^done$' "$RUNNER_TEMP/decode.log"
+      - name: Decode raw H264 via actual guest VideoToolbox
+        id: raw
+        continue-on-error: true
+        run: |
+          set -euxo pipefail
+          cd "$RUNNER_TEMP/idroid-src"
+          root="$IDROID_LOCAL_DIR/root"
+          cp "$RUNNER_TEMP/web-fixture/clip.idh" "$root/private/var/tmp/clip.idh"
+          timeout 90 scripts/run.sh /usr/local/bin/rawdecode /private/var/tmp/clip.idh 2>&1 | tee "$RUNNER_TEMP/raw.log"
+          grep -q '^done$' "$RUNNER_TEMP/raw.log"
       - name: Boot iOS and run foreground WebKit app
         id: web
         continue-on-error: true
@@ -167,6 +179,7 @@ jobs:
         run: |
           test '${{ steps.js.outcome }}' = success
           test '${{ steps.decode.outcome }}' = success
+          test '${{ steps.raw.outcome }}' = success
           test '${{ steps.web.outcome }}' = success
       - uses: actions/upload-artifact@v4
         if: always()
@@ -178,6 +191,7 @@ jobs:
             ${{ runner.temp }}/boot.log
             ${{ runner.temp }}/web-report.json
             ${{ runner.temp }}/decode.log
+            ${{ runner.temp }}/raw.log
             ${{ runner.temp }}/launcher.log
             ${{ runner.temp }}/guest-processes.log
           if-no-files-found: warn
