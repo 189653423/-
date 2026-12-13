@@ -115,7 +115,7 @@ jobs:
         run: |
           set -euxo pipefail
           cd "$RUNNER_TEMP/idroid-src"
-          timeout 80 scripts/run.sh /usr/local/bin/http_probe h2 /private/var/tmp/idroid-quic-ca.der 2>&1 | tee "$RUNNER_TEMP/h2.log"
+          timeout 80 scripts/run.sh --log trap,missing --only http_probe --guest-env OS_ACTIVITY_DT_MODE=1 /usr/local/bin/http_probe h2 /private/var/tmp/idroid-quic-ca.der 2>&1 | tee "$RUNNER_TEMP/h2.log"
           grep -q '^done$' "$RUNNER_TEMP/h2.log"
           grep -q '^H2 /guest-check$' "$RUNNER_TEMP/quic-server.log"
       - name: Execute native iOS HTTP3 over UDP with no TCP fallback
@@ -124,7 +124,7 @@ jobs:
         run: |
           set -euxo pipefail
           cd "$RUNNER_TEMP/idroid-src"
-          timeout 80 scripts/run.sh /usr/local/bin/http_probe h3 /private/var/tmp/idroid-quic-ca.der 2>&1 | tee "$RUNNER_TEMP/h3.log"
+          timeout 80 scripts/run.sh --log trap,missing --only http_probe --guest-env OS_ACTIVITY_DT_MODE=1 /usr/local/bin/http_probe h3 /private/var/tmp/idroid-quic-ca.der 2>&1 | tee "$RUNNER_TEMP/h3.log"
           grep -q '^done$' "$RUNNER_TEMP/h3.log"
           grep -q '^H3 /guest-check$' "$RUNNER_TEMP/quic-server.log"
       - name: Require independent native guest HTTP2 and HTTP3 results

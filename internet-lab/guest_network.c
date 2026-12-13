@@ -82,6 +82,12 @@ int main(void) {
   assert(syscall(502,nc,16,NULL,0,reply,sizeof reply)==-1&&errno==ENOENT);
   assert(syscall(502,nc,2,id,16,NULL,0)==0);
   assert(syscall(502,nc,4,id,16,reply,sizeof reply)==-1&&errno==ENOENT);
+  uint8_t path[33]={201,28,0,0,0,16,2,0,9,127,0,0,1};
+  assert(syscall(502,nc,1,id,16,path,sizeof path)==0);
+  assert(syscall(502,nc,4,id,16,reply,sizeof reply)==57);
+  uint32_t flags,idx,mtu;memcpy(&flags,reply+5,4);memcpy(&idx,reply+23,4);memcpy(&mtu,reply+32,4);
+  assert(flags==0x27&&idx==1&&mtu==16384);
+  assert(syscall(502,nc,2,id,16,NULL,0)==0);
   close(listener);close(nc2);close(nc);puts("PASS guest NECP registration and actual socket endpoint");
   puts("done");
 }

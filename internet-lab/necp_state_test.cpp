@@ -6,7 +6,28 @@
 #include <cassert>
 #include <cstdio>
 using namespace idroid::necp_state;
+static void check_path(){
+ for(int i=0;i<1000;i++){
+  Bytes base;word(base,7,0x24);word(base,5,4);word(base,10,1500);
+  uint8_t ep4[28]={16,2,0,9,127,0,0,1},ep6[28]={28,30,0,9};ep6[23]=1;
+  for(auto* ep:{ep4,ep6}){
+   Bytes p;tlv(p,201,ep,28);
+   auto b=base;select_path(b,p);
+   assert(get_word(b,5)==1&&get_word(b,10)==16384);
+   assert(get_word(b,7)==(ep[1]==2?0x27u:0x2bu));
+   tlv(p,9,"en0",4);b=base;select_path(b,p);
+   assert(!get_word(b,7)&&!get_word(b,5));
+   p.clear();tlv(p,201,ep,28);tlv(p,100,"lo0",4);
+   b=base;select_path(b,p);assert(!get_word(b,7)&&!get_word(b,5));
+  }
+  Bytes p;tlv(p,9,"lo0",4);auto b=base;select_path(b,p);
+  assert(get_word(b,7)==0x2f&&get_word(b,5)==1);
+  p.clear();tlv(p,9,"xx0",4);b=base;select_path(b,p);assert(!get_word(b,7));
+ }
+ puts("PASS: 8000 endpoint-specific NECP paths and interface constraints");
+}
 int main(){
+ check_path();
  Registry reg;uint8_t params[]={11,2,0,0,0,17,0};
  for(int i=0;i<1000;i++){
   int s=reg.open(0),other=reg.open(0);assert(s>=0&&other>=0);

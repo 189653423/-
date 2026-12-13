@@ -891,3 +891,18 @@ edit("kernel/kevent.cpp",[
           trap::net_necp_socket_changed(fd);
           if (!k.sock_connected) {'''),
 ])
+
+
+# Endpoint-aware NECP path selection: actual loopback uses lo0, not en0.
+# Keep the old WebKit UDP/443 fail-fast on the production branch.
+edit("kernel/bsd_net.cpp",[
+    ('''    else if (req_index == 1) iface = {"lo0", 1, 1, 1, 0, 0, 16384};''',
+     '''    else if (req_index == 1) iface = {"lo0", 1, 1, 1, 0, network_policy::interface_flags(true, true), 16384};'''),
+    ('''      if ((ep.srcif && ep.srcif != kInterfaceIndex) || a[5]) { *out = Sys::fail(d::ENOTSUP_); return true; }''',
+     '''      if ((ep.srcif && ep.srcif != kInterfaceIndex && ep.srcif != 1) || a[5]) { *out = Sys::fail(d::ENOTSUP_); return true; }'''),
+    ('''      int e = dst.read(ep.dst, ep.dst_len);
+      // WebKit retries QUIC path migration indefinitely''',
+     '''      int e = dst.read(ep.dst, ep.dst_len);
+      if (!e && ep.srcif == 1 && !loopback(dst.storage)) e = d::err(ENETUNREACH);
+      // WebKit retries QUIC path migration indefinitely'''),
+])

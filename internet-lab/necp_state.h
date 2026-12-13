@@ -19,6 +19,7 @@
 #include <algorithm>
 #include <mutex>
 #include <vector>
+#include "network_source.h"
 #ifndef SO_COOKIE
 #define SO_COOKIE 57
 #endif
@@ -68,6 +69,76 @@ inline bool endpoint(const sockaddr_storage& a,socklen_t n,uint8_t (&out)[28]){
   memcpy(out,&a,n);out[0]=uint8_t(n);out[1]=a.ss_family==AF_INET?2:30;return true;
  }
  return false;
+}
+// An endpoint-specific path must describe the destination, not the
+// existence of an unrelated default route. Respect required/prohibited
+// guest interfaces; never translate a scoped address into a host index.
+struct RequestedPath {
+ std::array<uint8_t,28> remote{};
+ uint32_t required=0;
+ bool prohibit_lo=false,prohibit_en=false,have_remote=false,unsupported=false;
+};
+inline RequestedPath parse_path(const Bytes& p){
+ RequestedPath path;
+ if(!parameters_valid(p.data(),p.size())){path.unsupported=true;return path;}
+ for(size_t at=0;at<p.size();){
+  uint8_t type=p[at];uint32_t n=0;memcpy(&n,p.data()+at+1,4);
+  const uint8_t* v=p.data()+at+5;
+  if((type==201&&n>=28)||(type==13&&n>=29)){
+   if(type==13)++v;
+   if((v[0]==16&&v[1]==2)||(v[0]==28&&v[1]==30)){
+    path.remote={};memcpy(path.remote.data(),v,v[0]);path.have_remote=true;
+   }
+  }
+  if((type==9||type==100)&&n>0&&n<=16){
+   uint32_t iface=(n==4&&!memcmp(v,"lo0",4))?1u:(n==4&&!memcmp(v,"en0",4))?4u:0u;
+   if(type==9){if(iface)path.required=iface;else path.unsupported=true;}
+   else if(iface==1)path.prohibit_lo=true;
+   else if(iface==4)path.prohibit_en=true;
+  }
+  at+=5+n;
+ }
+ return path;
+}
+inline uint32_t get_word(const Bytes& base,uint8_t type){
+ for(size_t at=0;at+5<=base.size();){
+  uint32_t n=0;memcpy(&n,base.data()+at+1,4);if(n>base.size()-at-5)break;
+  if(base[at]==type&&n==4){uint32_t value;memcpy(&value,base.data()+at+5,4);return value;}
+  at+=5+n;
+ }
+ return 0;
+}
+inline void set_word(Bytes& base,uint8_t type,uint32_t value){
+ for(size_t at=0;at+5<=base.size();){
+  uint32_t n=0;memcpy(&n,base.data()+at+1,4);if(n>base.size()-at-5)break;
+  if(base[at]==type&&n==4){memcpy(base.data()+at+5,&value,4);return;}
+  at+=5+n;
+ }
+}
+inline void select_path(Bytes& base,const Bytes& params){
+ auto path=parse_path(params);
+ if(!path.have_remote&&!path.required&&!path.prohibit_en&&!path.prohibit_lo&&!path.unsupported)return;
+ uint32_t flags=get_word(base,7),index=4,mtu=1500;
+ bool ok=false;
+ if(path.have_remote){
+  sockaddr_storage destination{};size_t len=path.remote[0];
+  memcpy(&destination,path.remote.data(),len);
+  destination.ss_family=path.remote[1]==2?AF_INET:AF_INET6;
+  bool local=network_source::loopback(destination);
+  index=local?1:4;mtu=local?16384:1500;
+  auto source=path.remote;
+  ok=!network_source::select(index,source.data(),len);
+  flags=ok?(path.remote[1]==2?4u:8u)|0x20u|(local?3u:0u):0u;
+ }else if(path.required==1||path.prohibit_en){
+  index=1;mtu=16384;
+  uint8_t v4[16]={16,2,0,9,127,0,0,1};
+  uint8_t v6[28]={28,30,0,9};v6[23]=1;
+  bool a=!network_source::select(1,v4,sizeof v4),b=!network_source::select(1,v6,sizeof v6);
+  ok=a||b;flags=(a?4u:0u)|(b?8u:0u)|(ok?0x23u:0u);
+ }else ok=(flags&0x20)!=0;
+ if(path.unsupported||(path.required&&path.required!=index)||(index==1?path.prohibit_lo:path.prohibit_en))ok=false;
+ if(!ok){flags=0;index=0;mtu=0;}
+ set_word(base,7,flags);set_word(base,5,index);set_word(base,10,mtu);
 }
 struct Binding{Id id;uint64_t socket;int hint;Bytes observed;};
 struct Flow{Id id;Bytes last;bool unread=true;};
@@ -147,7 +218,16 @@ class Registry{
     const auto& ip=reinterpret_cast<const sockaddr_in6&>(r).sin6_addr;
     loop=IN6_IS_ADDR_LOOPBACK(&ip)||(IN6_IS_ADDR_V4MAPPED(&ip)&&ip.s6_addr[12]==127);
   }
-  Bytes flow;tlv(flow,16,b.id.data(),16);word(flow,7,0x40);
+  uint8_t route[28]{};memcpy(route,remote,sizeof route);
+  // A connected socket has an assigned endpoint. Route viability is
+  // separate: recheck the selected source, never assume Internet access.
+  bool viable=!network_source::select(loop?1:4,route,rn);
+  if(viable){
+   const size_t offset=r.ss_family==AF_INET?4:8;
+   const size_t bytes=r.ss_family==AF_INET?4:16;
+   viable=!memcmp(route+offset,local+offset,bytes);
+  }
+  Bytes flow;tlv(flow,16,b.id.data(),16);word(flow,7,0x40|(viable?0x80:0));
   uint32_t iface[2]={0,loop?1u:4u};tlv(flow,8,iface,8);
   tlv(flow,200,local,28);tlv(flow,201,remote,28);
   tlv(out,11,flow.data(),static_cast<uint32_t>(flow.size()));
@@ -159,6 +239,7 @@ class Registry{
   }
  }
  Bytes compose(const Client& c,const Id& id,Bytes base){
+  select_path(base,c.parameters);
   tlv(base,1,c.id.data(),16);
   for(const auto& b:bindings)
    if(b.id==id||(id==c.id&&std::any_of(c.flows.begin(),c.flows.end(),[&](const Flow& f){return f.id==b.id;})))append_flow(base,b);
