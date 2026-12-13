@@ -589,3 +589,51 @@ for name,dest in [("network_source.h","kernel"),("network_source_test.cpp","test
     p=src/dest/name
     if p.exists(): raise RuntimeError(f"refuse overwrite {p}")
     shutil.copyfile(here/name,p)
+
+
+# All ikernel builds use the Android NDK, even when run on desktop Linux.
+# A compile-time __ANDROID__ check alone disabled the documented local
+# target. Permit the existing resolv.conf fallback only on a host that
+# explicitly opts in at startup; never on an Android runtime.
+edit("kernel/main.cpp",[
+    ('char g_exe_path[1024];','char g_exe_path[1024];\nbool g_local_dns = false;'),
+    ('"[--scratch DIR] [--battery-socket PATH] [--torch-socket PATH] "',
+     '"[--scratch DIR] [--battery-socket PATH] [--torch-socket PATH] [--local-dns] "'),
+    ('''    else if (!strcmp(argv[i], "--scratch") && i + 1 < argc) scratch = argv[++i];''',
+     '''    else if (!strcmp(argv[i], "--local-dns")) {
+      if (access("/system/bin/linker64", F_OK) == 0 || access("/system/bin/app_process64", F_OK) == 0)
+        usage();
+      g_local_dns = true;
+    }
+    else if (!strcmp(argv[i], "--scratch") && i + 1 < argc) scratch = argv[++i];'''),
+])
+edit("kernel/bsd_net.cpp",[
+    ('namespace idroid { extern char g_exe_path[1024]; }',
+     'namespace idroid { extern char g_exe_path[1024]; extern bool g_local_dns; }'),
+    ('''#ifdef __ANDROID__
+  // No raw DNS fallback on a phone: preserve Private DNS and VPN policy.
+  return Sys::fail(d::EIO_);
+#else''',
+     '''  // A desktop/local operator can enable the old host resolver explicitly.
+  // Normal Android launches always use dnsproxyd, including Private DNS.
+  if (!g_local_dns) return Sys::fail(d::EIO_);'''),
+    ('''  return Sys::ok();
+#endif
+}
+
+Sys resolve4''',
+     '''  return Sys::ok();
+}
+
+Sys resolve4'''),
+])
+edit("scripts/run.sh",[
+    ('exec "$IK" --root "$D/root" --panel-port 0 "$@"',
+     'exec "$IK" --root "$D/root" --panel-port 0 --local-dns "$@"'),
+])
+edit("docker/entrypoint.sh",[
+    ('exec ikernel --root "$ROOT_DIR" --panel-port "$PANEL_PORT" --refresh "$REFRESH" "$@"',
+     'exec ikernel --root "$ROOT_DIR" --panel-port "$PANEL_PORT" --refresh "$REFRESH" --local-dns "$@"'),
+    ('exec ikernel --root "$ROOT_DIR" --panel-port "$PANEL_PORT" --refresh "$REFRESH" ${IDROID_ARGS:-} /sbin/launchd',
+     'exec ikernel --root "$ROOT_DIR" --panel-port "$PANEL_PORT" --refresh "$REFRESH" --local-dns ${IDROID_ARGS:-} /sbin/launchd'),
+])

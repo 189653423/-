@@ -1,0 +1,44 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Runs inside genuine iOS userspace via ikernel on ARM64 Linux. The CI
+// host provides the same framed resolver socket Android normally exposes.
+#include <arpa/inet.h>
+#include <assert.h>
+#include <errno.h>
+#include <ifaddrs.h>
+#include <net/if.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+#include <sys/sysctl.h>
+#include <sys/socket.h>
+#include <unistd.h>
+
+static int resolve(const char *key,const char *name,uint8_t *out,size_t *size) {
+  return sysctlbyname(key,out,size,(void*)name,strlen(name));
+}
+int main(void) {
+  uint8_t out[640];size_t size=sizeof out;
+  uint8_t v4[4]={192,0,2,42},v6[16]={0x20,1,0x0d,0xb8};v6[15]=42;
+  assert(resolve("net.idroid.resolve4","dual.idroid.invalid",out,&size)==0);
+  assert(size==4&&!memcmp(out,v4,4));
+  size=sizeof out;
+  assert(resolve("net.idroid.resolve6","dual.idroid.invalid",out,&size)==0);
+  assert(size==16&&!memcmp(out,v6,16));
+  size=sizeof out;
+  assert(resolve("net.idroid.resolveall","dual.idroid.invalid",out,&size)==0);
+  assert(size==40&&out[0]==6&&!memcmp(out+4,v6,16)&&out[20]==4&&!memcmp(out+24,v4,4));
+  size=sizeof out;
+  assert(resolve("net.idroid.resolveall","absent.idroid.invalid",out,&size)==0&&size==0);
+  size=sizeof out;
+  assert(resolve("net.idroid.resolveall","transient.idroid.invalid",out,&size)==-1&&errno==EIO&&size==0);
+  size=sizeof out;
+  assert(resolve("net.idroid.resolveall","truncated.idroid.invalid",out,&size)==-1&&errno==EIO&&size==0);
+  struct ifaddrs *list=NULL;assert(getifaddrs(&list)==0);
+  int loop6=0;
+  for(struct ifaddrs *i=list;i;i=i->ifa_next) {
+    if(i->ifa_addr&&i->ifa_addr->sa_family==AF_INET6&&!strcmp(i->ifa_name,"lo0"))
+      loop6|=IN6_IS_ADDR_LOOPBACK(&((struct sockaddr_in6*)i->ifa_addr)->sin6_addr);
+  }
+  freeifaddrs(list);assert(loop6);
+  puts("done");
+}

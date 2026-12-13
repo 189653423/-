@@ -1,0 +1,112 @@
+name: Real iOS network execution (no APK)
+on:
+  push:
+    branches: [stability-internet]
+    paths: ['internet-lab/**', 'staging/**', '.github/workflows/internet-guest.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: internet-guest-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  NDK_VERSION: 29.0.14206865
+  IPSW_URL: https://updates.cdn-apple.com/2026FallFCS/c88fcdd7-5c0b-4f57-81f3-42fc081327fc/iPhone14,7_27.2.1_24B156_Restore.ipsw
+jobs:
+  kernel:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - run: bash staging/materialize.sh "$RUNNER_TEMP/idroid-src"
+      - name: Build ARM64 kernel
+        run: |
+          cd "$RUNNER_TEMP/idroid-src"
+          export ANDROID_NDK="$ANDROID_HOME/ndk/$NDK_VERSION"
+          if [ ! -d "$ANDROID_NDK" ]; then "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;$NDK_VERSION"; fi
+          scripts/build.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: internet-kernel
+          path: ${{ runner.temp }}/idroid-src/build/android/ikernel
+          if-no-files-found: error
+  guest-binaries:
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - run: bash staging/materialize.sh "$RUNNER_TEMP/idroid-src"
+      - name: Build real iOS arm64e network tests
+        run: |
+          cd "$RUNNER_TEMP/idroid-src"
+          mkdir -p build/guest
+          for name in network loopdgram; do
+            xcrun --sdk iphoneos clang -arch arm64e -miphoneos-version-min=16.0 -O1 -g tests/guest/$name.c -o build/guest/$name
+          done
+          xcrun --sdk iphoneos clang -arch arm64e -miphoneos-version-min=16.0 -O1 -g "$GITHUB_WORKSPACE/internet-lab/guest_network.c" -o build/guest/guest_network
+      - uses: actions/upload-artifact@v4
+        with:
+          name: internet-guest
+          path: ${{ runner.temp }}/idroid-src/build/guest/
+          if-no-files-found: error
+  execute:
+    needs: [kernel, guest-binaries]
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 90
+    env:
+      IDROID_TARGET: local
+      IDROID_LOCAL_DIR: ${{ runner.temp }}/idroid-local
+    steps:
+      - uses: actions/checkout@v4
+      - run: bash staging/materialize.sh "$RUNNER_TEMP/idroid-src"
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26.0'
+          cache: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: internet-kernel
+          path: ${{ runner.temp }}/idroid-src/build/android
+      - uses: actions/download-artifact@v4
+        with:
+          name: internet-guest
+          path: ${{ runner.temp }}/idroid-src/build/guest
+      - name: Prepare real firmware as upstream CI does
+        run: |
+          set -euxo pipefail
+          cd "$RUNNER_TEMP/idroid-src"
+          mkdir -p "$IDROID_LOCAL_DIR"
+          df -h "$IDROID_LOCAL_DIR"
+          test "$(df --output=avail -BG "$IDROID_LOCAL_DIR" | tail -1 | tr -dc 0-9)" -ge 40
+          chmod 755 build/android/ikernel build/guest/*
+          scripts/build-fwprep.sh host
+          curl -fsSL --retry 5 --retry-all-errors -C - -o "$IDROID_LOCAL_DIR/fw.ipsw" "$IPSW_URL"
+          build/host/fwprep install -local-ipsw -firmware "$IDROID_LOCAL_DIR/firmware" -root "$IDROID_LOCAL_DIR/root" -ikernel "$PWD/build/android/ikernel" < "$IDROID_LOCAL_DIR/fw.ipsw" 2>&1 | grep -v '^progress ' | tail -60
+          rm -f "$IDROID_LOCAL_DIR/fw.ipsw"
+      - name: Execute guest network ABI, HTTP and dual-stack resolver through the actual kernel
+        run: |
+          set -euxo pipefail
+          cd "$RUNNER_TEMP/idroid-src"
+          sudo mkdir -p /dev/socket
+          test ! -e /dev/socket/dnsproxyd
+          sudo python3 "$GITHUB_WORKSPACE/internet-lab/guest_fixture.py" /dev/socket/dnsproxyd > "$RUNNER_TEMP/fixture-port" &
+          fixture=$!
+          trap 'sudo rm -f /dev/socket/dnsproxyd; sudo kill "$fixture" 2>/dev/null || true' EXIT
+          for n in $(seq 1 50); do
+            test ! -s "$RUNNER_TEMP/fixture-port" || break
+            sleep 0.1
+          done
+          port=$(cat "$RUNNER_TEMP/fixture-port")
+          test -n "$port"
+          timeout 180 scripts/run.sh /usr/local/bin/network "$port" 2>&1 | tee "$RUNNER_TEMP/network.log"
+          grep -q '^done$' "$RUNNER_TEMP/network.log"
+          timeout 180 scripts/run.sh /usr/local/bin/loopdgram 2>&1 | tee "$RUNNER_TEMP/loopdgram.log"
+          grep -q '^done$' "$RUNNER_TEMP/loopdgram.log"
+          timeout 180 scripts/run.sh /usr/local/bin/guest_network 2>&1 | tee "$RUNNER_TEMP/guest-network.log"
+          grep -q '^done$' "$RUNNER_TEMP/guest-network.log"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: internet-guest-logs
+          path: ${{ runner.temp }}/*network.log
+          if-no-files-found: warn
