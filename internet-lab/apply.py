@@ -1409,3 +1409,16 @@ edit("kernel/proc.cpp",[
 edit("guest/dns/idroid-dns.entitlements", [
     ("\t\t\t<string>State:/Network/Service/dev.idroid.en0/IPv4</string>", "\t\t\t<string>State:/Network/Service/dev.idroid.en0/IPv4</string>\n\t\t\t<string>State:/Network/Service/dev.idroid.en0/IPv6</string>"),
 ])
+
+# Darwin local datagram sends must not block when the receiver queue is full.
+# Apply the existing sendto/sendmsg policy to write and writev, including guarded variants.
+shutil.copyfile(here/"unix_dgram_write.h",src/"kernel/unix_dgram_write.h")
+edit("kernel/bsd.cpp", [
+    ("#include \"aio_queue.h\"", "#include \"aio_queue.h\"\n#include \"unix_dgram_write.h\""),
+    ("long r = write(static_cast<int>(a[0]), gp<void>(a[1]), a[2]);", "long r = unix_dgram_write::write(static_cast<int>(a[0]), gp<void>(a[1]), a[2]);"),
+    ("if (r < 0 && net_lo_reconnect(static_cast<int>(a[0]))) r = write(static_cast<int>(a[0]), gp<void>(a[1]), a[2]);", "if (r < 0 && net_lo_reconnect(static_cast<int>(a[0]))) r = unix_dgram_write::write(static_cast<int>(a[0]), gp<void>(a[1]), a[2]);"),
+    ("return host(write(static_cast<int>(a[0]), gp<void>(a[2]), a[3]));", "return host(unix_dgram_write::write(static_cast<int>(a[0]), gp<void>(a[2]), a[3]));"),
+    ("return host(writev(static_cast<int>(a[0]), gp<iovec>(a[2]), static_cast<int>(a[3])));", "return host(unix_dgram_write::writev(static_cast<int>(a[0]), gp<iovec>(a[2]), static_cast<int>(a[3])));"),
+    ("long r = writev(static_cast<int>(a[0]), gp<iovec>(a[1]), static_cast<int>(a[2]));", "long r = unix_dgram_write::writev(static_cast<int>(a[0]), gp<iovec>(a[1]), static_cast<int>(a[2]));"),
+    ("        r = writev(static_cast<int>(a[0]), gp<iovec>(a[1]), static_cast<int>(a[2]));", "        r = unix_dgram_write::writev(static_cast<int>(a[0]), gp<iovec>(a[1]), static_cast<int>(a[2]));"),
+])

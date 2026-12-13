@@ -2,7 +2,7 @@ name: Phase 7 offline original Account daemon startup
 on:
   push:
     branches: [stability-apple-services]
-    paths: ['phase7-lab/offline_exec.py', 'phase7-lab/test_offline_exec.py', 'phase7-lab/stage_account.py', 'phase7-lab/account_startup.m', 'phase7-lab/check_account_startup.py', '.github/workflows/phase7-account-offline.yml']
+    paths: ['phase7-lab/offline_exec.py', 'phase7-lab/unix_dgram_probe.c', 'internet-lab/unix_dgram_write.h', 'internet-lab/unix_dgram_write_test.cpp', 'phase7-lab/test_offline_exec.py', 'phase7-lab/stage_account.py', 'phase7-lab/account_startup.m', 'phase7-lab/check_account_startup.py', '.github/workflows/phase7-account-offline.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -19,6 +19,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: bash staging/materialize.sh "$RUNNER_TEMP/idroid-src"
+      - name: Local Unix datagram saturation regression
+        run: |
+          cd internet-lab
+          g++ -std=c++20 -O2 -Wall -Wextra -Werror -fsanitize=undefined -fno-sanitize-recover=all unix_dgram_write_test.cpp -o "$RUNNER_TEMP/unix-dgram-test"
+          "$RUNNER_TEMP/unix-dgram-test"
       - name: Build ARM64 kernel
         run: |
           cd "$RUNNER_TEMP/idroid-src"
@@ -41,6 +46,7 @@ jobs:
           cd "$RUNNER_TEMP/idroid-src"
           mkdir -p build/guest
           xcrun --sdk iphoneos clang -arch arm64e -miphoneos-version-min=16.0 -O1 -fobjc-arc -framework Foundation "$GITHUB_WORKSPACE/phase7-lab/account_startup.m" -o build/guest/account-startup
+          xcrun --sdk iphoneos clang -arch arm64e -miphoneos-version-min=16.0 -O1 -Wall -Wextra "$GITHUB_WORKSPACE/phase7-lab/unix_dgram_probe.c" -o build/guest/unix-dgram-probe
       - uses: actions/upload-artifact@v4
         with:
           name: phase7-account-guest
@@ -99,6 +105,9 @@ jobs:
           dput build/android/ikernel "$IK"
           scripts/prepare-data.sh
           install -D -m 0755 build/guest/account-startup "$root/usr/local/bin/account-startup"
+          install -D -m 0755 build/guest/unix-dgram-probe "$root/usr/local/bin/unix-dgram-probe"
+          timeout 30 "$IK" --root "$root" --local-dns --panel-port 0 /usr/local/bin/unix-dgram-probe > "$RUNNER_TEMP/unix-dgram-native.log" 2>&1
+          grep -q '^done$' "$RUNNER_TEMP/unix-dgram-native.log"
           (cd "$GITHUB_WORKSPACE/phase7-lab"; python3 -m unittest -v test_offline_exec.py)
           cache="$root/System/Library/xpc/launchd.plist"
           disabled="$root/private/var/db/com.apple.xpc.launchd/disabled.plist"
@@ -131,7 +140,7 @@ jobs:
               ulimit -Sn "$4"
               exec setpriv --reuid="$1" --regid="$2" --init-groups --no-new-privs --reset-env -- sh -ec '"'"'
                 python3 "$1" "$2" "$3"
-                exec "$4" --root "$5" --local-dns --log load,trap,missing --only tzinit,account-startup --panel-port 0 /sbin/launchd
+                exec "$4" --root "$5" --local-dns --log load,trap,enter --only tzinit,account-startup --panel-port 0 /sbin/launchd
               '"'"' sh "$7" "$1" "$5" "$3" "$6"
             ' sh "$uid" "$gid" "$IK" "$soft" "$host_net" "$root" "$GITHUB_WORKSPACE/phase7-lab/offline_exec.py" > "$RUNNER_TEMP/$mode-boot.log" 2>&1 &
             boot=$!
@@ -167,6 +176,7 @@ jobs:
         with:
           name: phase7-account-offline-results
           path: |
+            ${{ runner.temp }}/unix-dgram-native.log
             ${{ runner.temp }}/baseline-status.txt
             ${{ runner.temp }}/baseline-boot.log
             ${{ runner.temp }}/baseline-startup.log
