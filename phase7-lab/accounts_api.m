@@ -7,6 +7,9 @@
 #import <dlfcn.h>
 #include <stdio.h>
 #include <string.h>
+#include <unistd.h>
+#include <errno.h>
+#include <time.h>
 
 static void error_line(const char *operation, NSError *error) {
     printf("%s error-domain=%s error-code=%ld\n",operation,
@@ -28,8 +31,18 @@ int main(int argc, char **argv) {
     BOOL isType=strcmp(mode,"known-type")==0;
     BOOL isItem=strcmp(mode,"missing-account")==0;
     BOOL isList=strcmp(mode,"enumeration")==0;
-    if(!isType && !isItem && !isList)return finish(NO,"invalid-mode");
+    BOOL isUnknown=strcmp(mode,"unknown-type")==0;
+    if(!isType && !isItem && !isList && !isUnknown)return finish(NO,"invalid-mode");
     printf("accounts-step=%s\n",mode);
+    // Cold boot: prior trace showed type requests arriving before the
+    // account migrator reported completion. Wait once, without reconnecting,
+    // busy-spinning, granting permissions, or changing any guest data.
+    struct timespec delay={15,0}, remaining={0,0};
+    while(nanosleep(&delay,&remaining)!=0) {
+        if(errno!=EINTR)return finish(NO,"delay-failed");
+        delay=remaining;
+    }
+    puts("settled-delay-complete");
     void *lib=dlopen("/System/Library/Frameworks/Accounts.framework/Accounts",RTLD_NOW|RTLD_LOCAL);
     if(!lib)return finish(NO,"framework-load");
     Class storeClass=NSClassFromString(@"ACAccountStore");
@@ -37,7 +50,7 @@ int main(int argc, char **argv) {
     if(!storeClass || !typeClass)return finish(NO,"runtime-classes");
     id store=[[storeClass alloc] init];
     if(!store)return finish(NO,"store-init");
-    SEL sel=NSSelectorFromString(isType ? @"accountTypeWithAccountTypeIdentifier:error:" :
+    SEL sel=NSSelectorFromString((isType || isUnknown) ? @"accountTypeWithAccountTypeIdentifier:error:" :
         isItem ? @"accountWithIdentifier:error:" : @"accountsWithAccountTypeIdentifiers:error:");
     if(![store respondsToSelector:sel])return finish(NO,"runtime-selector-unavailable");
     typedef id (*Lookup)(id,SEL,id,NSError *__autoreleasing *);
@@ -47,6 +60,15 @@ int main(int argc, char **argv) {
 
     // One RPC per process. A blocked type lookup must not prevent the
     // other native calls from executing. No repeated XPC reconnections.
+    if(isUnknown) {
+        NSString *unknown=[@"dev.idroid.phase7.unknown." stringByAppendingString:NSUUID.UUID.UUIDString];
+        id type=invoke(store,sel,unknown,&error);
+        error_line(mode,error);
+        printf("unknown-type-result-class=%s\n",result_class(type));
+        BOOL ok=!type && !error;
+        if(ok)puts("unknown-type-empty=1");
+        return finish(ok,mode);
+    }
     if(isType) {
         id type=invoke(store,sel,known,&error);
         error_line(mode,error);
