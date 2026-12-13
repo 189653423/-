@@ -206,3 +206,45 @@ for name in ["ui_control_job.go","ui_control_job_test.go"]:
     p=src/"tools/fwprep"/name
     if p.exists(): raise RuntimeError(f"refuse overwrite {p}")
     shutil.copyfile(here/name,p)
+
+
+# Reuse the parent lookup within a single getattrlistbulk call, not across
+# calls or directory descriptors. Keep the existing per-entry stat, access
+# metadata, mount-root numbering and inode-to-path recording.
+edit("kernel/bsd_fs.cpp", [
+    ('#include "darwin.h"', '#include "darwin.h"\n#include "bsd_bulk_parent.h"'),
+    ('uint64_t size, uint64_t options, int fd = -1) {',
+     'uint64_t size, uint64_t options, int fd = -1, BulkParentLookup* bulk_parent = nullptr) {'),
+    ("""        } else if (path::resolve(pg, true, ph) == 0) {
+          struct stat pst{};
+          if (stat(ph, &pst) == 0) {
+            parent_ino = pst.st_ino;
+            record_inode_path(mnt.fsid, parent_ino, pg);
+          }
+        }""",
+     """        } else {
+          auto lookup = [&](uint64_t& ino) {
+            struct stat pst{};
+            if (path::resolve(pg, true, ph) != 0 || stat(ph, &pst) != 0)
+              return false;
+            ino = pst.st_ino;
+            return true;
+          };
+          uint64_t ino = 0;
+          if (bulk_parent ? bulk_parent->get(pg, ino, lookup) : lookup(ino)) {
+            parent_ino = ino;
+            record_inode_path(mnt.fsid, parent_ino, pg);
+          }
+        }"""),
+    ("""      path::resolve(dir_guest, true, dir_host);
+      uint64_t used = 0, count = 0;""",
+     """      if ((e = path::resolve(dir_guest, true, dir_host))) { *out = Sys::fail(e); return true; }
+      BulkParentLookup bulk_parent(dir_guest);
+      uint64_t used = 0, count = 0;"""),
+    ('1 /*NOFOLLOW*/ | (a[4] & 0x8 /*FSOPT_PACK_INVAL_ATTRS*/));',
+     '1 /*NOFOLLOW*/ | (a[4] & 0x8 /*FSOPT_PACK_INVAL_ATTRS*/), -1, &bulk_parent);'),
+])
+for name, dest in [("bsd_bulk_parent.h","kernel"),("bulk_parent_test.cpp","tests/host")]:
+    p=src/dest/name
+    if p.exists(): raise RuntimeError(f"refuse overwrite {p}")
+    shutil.copyfile(here/name,p)

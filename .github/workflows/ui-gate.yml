@@ -66,3 +66,28 @@ jobs:
           javac --release 8 -Xlint:-options -d "$out/classes" app/src/dev/idroid/panel/TouchSlots.java tests/host/TouchSlotsTest.java
           java -cp "$out/classes" dev.idroid.panel.TouchSlotsTest
           bash scripts/test-stability-host.sh
+  icon-metadata:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - run: bash staging/materialize.sh "$RUNNER_TEMP/idroid-src"
+      - name: Real path resolution and parent metadata lookup regression
+        run: |
+          cd "$RUNNER_TEMP/idroid-src"
+          c++ -std=c++20 -O2 tests/host/bulk_parent_test.cpp kernel/path.cpp kernel/darwin.cpp -o /tmp/ui-parent-test
+          /tmp/ui-parent-test
+          c++ -std=c++20 -O1 -g -fsanitize=undefined -fno-sanitize-recover=all tests/host/bulk_parent_test.cpp kernel/path.cpp kernel/darwin.cpp -o /tmp/ui-parent-ubsan
+          /tmp/ui-parent-ubsan
+      - name: Compile real Android ARM64 kernel (no APK)
+        if: matrix.runner == 'ubuntu-24.04'
+        run: |
+          cd "$RUNNER_TEMP/idroid-src"
+          export ANDROID_NDK="$ANDROID_HOME/ndk/29.0.14206865"
+          if [ ! -d "$ANDROID_NDK" ]; then "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;29.0.14206865"; fi
+          scripts/build.sh
+          test -s build/android/ikernel
