@@ -565,3 +565,27 @@ static int publish(SCDynamicStoreRef store, const struct Lease* lease) {'''),
      '''kRecheckSeconds * NSEC_PER_SEC,
                             200 * NSEC_PER_MSEC);'''),
 ])
+
+
+# NECP action 21 is a real source-address selection query, not a flow
+# migration event. Use host routing, never invent a local address.
+edit("kernel/bsd_net.cpp",[
+    ('#include "network_policy.h"', '#include "network_policy.h"\n#include "network_source.h"'),
+    ('''  if (a[1] == 9) {  // COPY_INTERFACE''',
+     '''  if (a[1] == 21) {  // GET_INTERFACE_ADDRESS
+    if (a[3] != 4 || (size != 16 && size != 28)) return Sys::fail(d::EINVAL_);
+    uint32_t index;
+    memcpy(&index, id, sizeof index);
+    uint8_t address[28];
+    memcpy(address, buf, size);
+    int error = network_source::select(index, address, size);
+    if (error) return Sys::fail(d::err(error));
+    memcpy(buf, address, size);
+    return Sys::ok();
+  }
+  if (a[1] == 9) {  // COPY_INTERFACE'''),
+])
+for name,dest in [("network_source.h","kernel"),("network_source_test.cpp","tests/host")]:
+    p=src/dest/name
+    if p.exists(): raise RuntimeError(f"refuse overwrite {p}")
+    shutil.copyfile(here/name,p)
