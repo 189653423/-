@@ -1,0 +1,123 @@
+name: Phase 7 native public Apple connectivity (no account, no APK)
+on:
+  push:
+    branches: [stability-apple-services]
+    paths: ['phase7-lab/public_probe.m', 'phase7-lab/stage_public.py', '.github/workflows/phase7-public.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: phase7-guest-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  NDK_VERSION: 29.0.14206865
+  IPSW_URL: https://updates.cdn-apple.com/2026FallFCS/c88fcdd7-5c0b-4f57-81f3-42fc081327fc/iPhone14,7_27.2.1_24B156_Restore.ipsw
+jobs:
+  kernel:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - run: bash staging/materialize.sh "$RUNNER_TEMP/idroid-src"
+      - name: Build ARM64 kernel
+        run: |
+          cd "$RUNNER_TEMP/idroid-src"
+          export ANDROID_NDK="$ANDROID_HOME/ndk/$NDK_VERSION"
+          if [ ! -d "$ANDROID_NDK" ]; then "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;$NDK_VERSION"; fi
+          scripts/build.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: phase7-kernel
+          path: ${{ runner.temp }}/idroid-src/build/android/ikernel
+          if-no-files-found: error
+  guest-binaries:
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - run: bash staging/materialize.sh "$RUNNER_TEMP/idroid-src"
+      - name: Build real iOS arm64e network tests
+        run: |
+          cd "$RUNNER_TEMP/idroid-src"
+          mkdir -p build/guest
+          xcrun --sdk iphoneos clang -arch arm64e -miphoneos-version-min=16.0 -O1 -fobjc-arc -framework Foundation -framework Security "$GITHUB_WORKSPACE/phase7-lab/public_probe.m" -o build/guest/public-probe
+      - uses: actions/upload-artifact@v4
+        with:
+          name: phase7-guest
+          path: ${{ runner.temp }}/idroid-src/build/guest/
+          if-no-files-found: error
+  execute:
+    needs: [kernel, guest-binaries]
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 20
+    env:
+      IDROID_TARGET: local
+    steps:
+      - uses: actions/checkout@v4
+      - run: bash staging/materialize.sh "$RUNNER_TEMP/idroid-src"
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26.0'
+          cache: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: phase7-kernel
+          path: ${{ runner.temp }}/idroid-src/build/android
+      - uses: actions/download-artifact@v4
+        with:
+          name: phase7-guest
+          path: ${{ runner.temp }}/idroid-src/build/guest
+      - name: Set local runtime path
+        run: echo "IDROID_LOCAL_DIR=$RUNNER_TEMP/idroid-local" >> "$GITHUB_ENV"
+      - name: Reclaim unused SDK space on disposable ARM64 runner
+        run: |
+          df -h /
+          for dir in /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/share/boost /usr/local/share/powershell /opt/hostedtoolcache/CodeQL; do
+            if [ -d "$dir" ]; then sudo du -sh "$dir"; sudo rm -rf -- "$dir"; fi
+          done
+          if command -v docker >/dev/null; then sudo docker image prune -af || true; fi
+          df -h /
+      - name: Prepare real firmware as upstream CI does
+        run: |
+          set -euxo pipefail
+          cd "$RUNNER_TEMP/idroid-src"
+          mkdir -p "$IDROID_LOCAL_DIR"
+          df -h "$IDROID_LOCAL_DIR"
+          test "$(df --output=avail -BG "$IDROID_LOCAL_DIR" | tail -1 | tr -dc 0-9)" -ge 40
+          chmod 755 build/android/ikernel build/guest/*
+          scripts/build-fwprep.sh host
+          curl -fsSL --retry 5 --retry-all-errors -C - -o "$IDROID_LOCAL_DIR/fw.ipsw" "$IPSW_URL"
+          build/host/fwprep install -local-ipsw -firmware "$IDROID_LOCAL_DIR/firmware" -root "$IDROID_LOCAL_DIR/root" -ikernel "$PWD/build/android/ikernel" < "$IDROID_LOCAL_DIR/fw.ipsw" 2>&1 | grep -v '^progress ' | tail -60
+          rm -f "$IDROID_LOCAL_DIR/fw.ipsw"
+      - name: Inspect prepared firmware and run unauthenticated probe
+        run: |
+          set -euxo pipefail
+          cd "$RUNNER_TEMP/idroid-src"
+          root="$IDROID_LOCAL_DIR/root"
+          . scripts/device.sh
+          dkill
+          dput build/android/ikernel "$IK"
+          scripts/prepare-data.sh
+          install -D -m 0755 build/guest/public-probe "$root/usr/local/bin/public-probe"
+          python3 "$GITHUB_WORKSPACE/phase7-lab/audit.py" "$root" > "$RUNNER_TEMP/inventory.json"
+          python3 "$GITHUB_WORKSPACE/phase7-lab/stage_public.py" "$root/System/Library/xpc/launchd.plist"
+          "$IK" --root "$root" --local-dns --log load --panel-port 0 /sbin/launchd > "$RUNNER_TEMP/phase7-boot.log" 2>&1 &
+          boot=$!
+          trap 'dkill; kill "$boot" 2>/dev/null || true' EXIT
+          for i in $(seq 1 90); do
+            if grep -Eq '^(probe-finished|probe-timeout)$' "$root/private/var/tmp/phase7-public.log" 2>/dev/null; then break; fi
+            sleep 1
+          done
+          cp "$root/private/var/tmp/phase7-public.log" "$RUNNER_TEMP/public.log"
+          cat "$RUNNER_TEMP/public.log"
+          grep -q '^probe-finished$' "$RUNNER_TEMP/public.log"
+          grep -q '^public-checks=4/4$' "$RUNNER_TEMP/public.log"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: phase7-public-results
+          path: |
+            ${{ runner.temp }}/inventory.json
+            ${{ runner.temp }}/public.log
+            ${{ runner.temp }}/phase7-boot.log
+          if-no-files-found: warn
