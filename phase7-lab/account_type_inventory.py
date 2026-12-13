@@ -6,6 +6,7 @@ import plistlib
 import re
 import sys
 from pathlib import Path
+from xml.parsers.expat import ExpatError
 
 ROOTS = (
     "System/Library/Accounts",
@@ -59,7 +60,7 @@ def inventory(root):
                     data = path.read_bytes()
                     try:
                         found = sorted(set(identifiers(plistlib.loads(data))))
-                    except (ValueError, TypeError, OverflowError, plistlib.InvalidFileException):
+                    except (ValueError, TypeError, OverflowError, plistlib.InvalidFileException, ExpatError):
                         errors.append({"path": rel, "reason": "not-decodable-plist"})
                         found = []
                     records.append({"path": rel, "size": size, "account_type_identifiers": found})
