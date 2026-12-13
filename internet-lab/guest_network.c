@@ -80,5 +80,49 @@ int main(void) {
     assert(!getsockopt(opts[i].fd,opts[i].level,opts[i].opt,&actual,&n)&&n==sizeof actual&&actual==opts[i].value);
   }
   close(tcp);close(udp);puts("PASS guest socket options");
+  // Actual private Darwin NECP syscall ABI (501/502), no Apple SDK header required.
+  int nc=(int)syscall(501,0),nc2=(int)syscall(501,0);assert(nc>=0&&nc2>=0);
+  uint8_t id[16]={0},flow[36]={0},param[]={11,2,0,0,0,17,0},reply[1024];
+  assert(syscall(502,nc,1,id,16,param,sizeof param)==0);
+  assert(syscall(502,nc,3,id,16,reply,sizeof reply)==sizeof param&&!memcmp(reply,param,sizeof param));
+  assert(syscall(502,nc2,3,id,16,reply,sizeof reply)==-1&&errno==ENOENT);
+  assert(syscall(502,nc,17,id,16,flow,sizeof flow)==0);
+  int sock=socket(AF_INET,SOCK_DGRAM,0);assert(sock>=0);
+  assert(!setsockopt(sock,SOL_SOCKET,0x1111,flow+16,16));
+  socklen_t sn=16;assert(!getsockopt(sock,SOL_SOCKET,0x1111,reply,&sn)&&sn==16&&!memcmp(reply,flow+16,16));
+  int listener=socket(AF_INET,SOCK_DGRAM,0);assert(listener>=0);
+  struct sockaddr_in local={.sin_len=16,.sin_family=AF_INET,.sin_addr.s_addr=htonl(INADDR_LOOPBACK)};
+  sn=sizeof local;assert(!bind(listener,(struct sockaddr*)&local,sn)&&!getsockname(listener,(struct sockaddr*)&local,&sn));
+  assert(!connect(sock,(struct sockaddr*)&local,sn));
+  int nr=(int)syscall(502,nc,4,id,16,reply,sizeof reply);
+  assert(nr>57&&reply[36]==1&&reply[57]==11);
+  assert(syscall(502,nc,16,id,16,reply,sizeof reply)==0);
+  close(sock);assert(syscall(502,nc,16,id,16,reply,sizeof reply)==57);
+  assert(syscall(502,nc,18,flow+16,16,NULL,0)==0);
+  assert(syscall(502,nc,16,NULL,0,reply,sizeof reply)==57&&reply[36]==1&&!memcmp(reply+41,id,16));
+  assert(syscall(502,nc,16,NULL,0,reply,sizeof reply)==-1&&errno==ENOENT);
+  assert(syscall(502,nc,2,id,16,NULL,0)==0);
+  assert(syscall(502,nc,4,id,16,reply,sizeof reply)==-1&&errno==ENOENT);
+  uint8_t path[33]={201,28,0,0,0,16,2,0,9,127,0,0,1};
+  assert(syscall(502,nc,1,id,16,path,sizeof path)==0);
+  assert(syscall(502,nc,4,id,16,reply,sizeof reply)==57);
+  uint32_t flags,idx,mtu;memcpy(&flags,reply+5,4);memcpy(&idx,reply+23,4);memcpy(&mtu,reply+32,4);
+  assert(flags==0x27&&idx==1&&mtu==16384);
+
+  // A BSD socket flow with an explicit destination/protocol, no fake Nexus.
+  uint8_t override[53]={0};uint16_t flowFlags=0x30;
+  memcpy(override+32,&flowFlags,2);
+  memcpy(override+36,path+5,16);override[52]=IPPROTO_UDP;
+  assert(syscall(502,nc,17,id,16,override,sizeof override)==0);
+  int wrong=socket(AF_INET,SOCK_STREAM,0);assert(wrong>=0);
+  assert(setsockopt(wrong,SOL_SOCKET,0x1111,override+16,16)==-1&&errno==EPROTOTYPE);
+  close(wrong);
+  int real=socket(AF_INET,SOCK_DGRAM,0);assert(real>=0);
+  assert(!setsockopt(real,SOL_SOCKET,0x1111,override+16,16));close(real);
+  assert(syscall(502,nc,4,override+16,16,reply,sizeof reply)==57);
+  memcpy(&idx,reply+23,4);assert(idx==1);
+  assert(syscall(502,nc,18,override+16,16,NULL,0)==0);
+  assert(syscall(502,nc,2,id,16,NULL,0)==0);
+  close(listener);close(nc2);close(nc);puts("PASS guest NECP registration and actual socket endpoint");
   puts("done");
 }

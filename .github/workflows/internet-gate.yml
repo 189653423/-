@@ -1,7 +1,7 @@
 name: Internet and inherited regression gate (no APK)
 on:
   push:
-    branches: [stability-internet]
+    branches: [stability-internet-quic, stability-internet-quic-services]
     paths: ['internet-lab/**', 'staging/**', '.github/workflows/internet-gate.yml']
   workflow_dispatch:
 permissions:
@@ -116,6 +116,10 @@ jobs:
           /tmp/network-options
           c++ -std=c++20 -O2 -Wall -Wextra -Werror -fsanitize=undefined -fno-sanitize-recover=all tests/host/network_cmsg_test.cpp -o /tmp/network-cmsg
           /tmp/network-cmsg
+          c++ -std=c++20 -O2 -Wall -Wextra -Werror -pthread -fsanitize=undefined -fno-sanitize-recover=all tests/host/necp_state_test.cpp -o /tmp/necp-state
+          /tmp/necp-state
+          c++ -std=c++20 -O2 -Wall -Wextra -Werror -fsanitize=undefined -fno-sanitize-recover=all tests/host/tcp_readiness_test.cpp -o /tmp/tcp-readiness
+          /tmp/tcp-readiness
       - name: Compare original and optimized real attribute encoder records
         if: matrix.runner == 'ubuntu-24.04-arm'
         run: |
