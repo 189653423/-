@@ -906,3 +906,26 @@ edit("kernel/bsd_net.cpp",[
       if (!e && ep.srcif == 1 && !loopback(dst.storage)) e = d::err(ENETUNREACH);
       // WebKit retries QUIC path migration indefinitely'''),
 ])
+
+
+# Darwin SO_NREAD is a read-only query: stream bytes, or the next
+# datagram's payload length. Linux FIONREAD has those same semantics.
+# Do not consume a byte, peek with a guessed buffer, or fabricate readiness.
+edit("kernel/bsd_net.cpp",[
+    ('''  const bool out_if = get && level == IPPROTO_IP && opt == kIpOutIf;''',
+     '''  if (level == 0xffff && opt == 0x1020) {
+    if (!get) return Sys::fail(d::ENOPROTOOPT_);
+    if (!vm::range_in_guest(a[4], sizeof(uint32_t))) return Sys::fail(d::EFAULT_);
+    auto* n = gp<uint32_t>(a[4]);
+    if (*n < sizeof(int)) return Sys::fail(d::EINVAL_);
+    if (!vm::range_in_guest(a[3], sizeof(int))) return Sys::fail(d::EFAULT_);
+    int count = 0;
+    if (network_options::readable_bytes(fd, count) < 0) return Sys::fail(d::err(errno));
+    memcpy(gp<void>(a[3]), &count, sizeof count);
+    *n = sizeof count;
+    return Sys::ok();
+  }
+  const bool out_if = get && level == IPPROTO_IP && opt == kIpOutIf;'''),
+    ('''      if (!getpeername(fd, reinterpret_cast<sockaddr*>(&peer), &size)) value = kInterfaceIndex;''',
+     '''      if (!getpeername(fd, reinterpret_cast<sockaddr*>(&peer), &size)) value = loopback(peer) ? 1 : kInterfaceIndex;'''),
+])

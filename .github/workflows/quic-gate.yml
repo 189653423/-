@@ -2,7 +2,7 @@ name: Native iOS HTTPS HTTP2 HTTP3 acceptance (no APK)
 on:
   push:
     branches: [stability-internet-quic]
-    paths: ['quic-lab/**', '.github/workflows/quic-gate.yml']
+    paths: ['quic-lab/**', 'internet-lab/**', '.github/workflows/quic-gate.yml']
   workflow_dispatch:
 permissions:
   contents: read

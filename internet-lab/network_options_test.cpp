@@ -4,6 +4,7 @@
 #include <unistd.h>
 #include <cassert>
 #include <cstdio>
+#include <initializer_list>
 using idroid::network_options::translate;
 static void check(int fd,int level,int darwin,int native,int value){
   assert(translate(level,darwin)==native);
@@ -11,7 +12,29 @@ static void check(int fd,int level,int darwin,int native,int value){
   int actual=-1;socklen_t n=sizeof actual;
   assert(!getsockopt(fd,level,native,&actual,&n)&&n==sizeof actual&&actual==value);
 }
+
+static void check_readable(){
+  int f[2];int count=-1;
+  for(int type:{SOCK_STREAM,SOCK_DGRAM}){
+    assert(!socketpair(AF_UNIX,type,0,f));
+    assert(!idroid::network_options::readable_bytes(f[1],count)&&count==0);
+    assert(send(f[0],"abc",3,0)==3&&send(f[0],"1234567",7,0)==7);
+    int expected=type==SOCK_STREAM?10:3;
+    assert(!idroid::network_options::readable_bytes(f[1],count)&&count==expected);
+    assert(!idroid::network_options::readable_bytes(f[1],count)&&count==expected);
+    char b[16];assert(recv(f[1],b,sizeof b,0)==expected);
+    if(type==SOCK_DGRAM){
+      assert(!idroid::network_options::readable_bytes(f[1],count)&&count==7);
+      assert(recv(f[1],b,sizeof b,0)==7);
+    }
+    assert(!idroid::network_options::readable_bytes(f[1],count)&&count==0);
+    close(f[0]);close(f[1]);
+  }
+  assert(idroid::network_options::readable_bytes(-1,count)<0&&errno==EBADF);
+}
+
 int main(){
+ check_readable();
  for(int i=0;i<1000;i++){
    int a=socket(AF_INET,SOCK_STREAM,0),b=socket(AF_INET6,SOCK_DGRAM,0);
    assert(a>=0&&b>=0);

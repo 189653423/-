@@ -2,7 +2,14 @@
 #pragma once
 #include <netinet/in.h>
 #include <netinet/tcp.h>
+#include <sys/ioctl.h>
+#include <cerrno>
 namespace idroid::network_options {
+inline int readable_bytes(int fd,int& count) {
+  int result;
+  do { result=ioctl(fd,FIONREAD,&count); } while(result<0&&errno==EINTR);
+  return result;
+}
 inline int translate(int level,int opt) {
   switch(level) {
     case IPPROTO_IP:
