@@ -1,0 +1,101 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+from pathlib import Path
+import sys
+import shutil
+src=Path(sys.argv[1])
+here=Path(__file__).resolve().parent
+def edit(path,pairs):
+    p=src/path
+    s=p.read_text()
+    for before,after in pairs:
+        if s.count(before)!=1: raise RuntimeError(f"{path}: missing/ambiguous {before[:120]}")
+        s=s.replace(before,after)
+    p.write_text(s)
+
+# Android's current resolver serializes the family-specific sockaddr.
+# Keep the IPv4 API, add IPv6 with the same bounded deadline. No global
+# public DNS override; Android remains the authority, including DNS64.
+edit("kernel/bsd_net.cpp",[
+    ("Sys resolve4(const uint64_t* a) {","static Sys resolve_ip(const uint64_t* a, int family) {"),
+    ('"getaddrinfo %.*s ^ 0 2 1 6 0", int(a[5]), name',
+     '"getaddrinfo %.*s ^ 0 %d 1 6 0", int(a[5]), name, family'),
+    ("dns_proxy::resolve4(fd, query, static_cast<size_t>(n), gp<uint8_t>(a[2]), cap, len, deadline)",
+     "dns_proxy::resolve_family(fd, query, static_cast<size_t>(n), gp<uint8_t>(a[2]), cap, len, deadline, family)"),
+    ('''  resolve4_linux_dns(name, a[5], gp<uint8_t>(a[2]), cap, len);
+  return Sys::ok();
+}
+
+bool net_call''',
+     '''  if (family == AF_INET) resolve4_linux_dns(name, a[5], gp<uint8_t>(a[2]), cap, len);
+  else return Sys::fail(d::ENOTSUP_);
+  return Sys::ok();
+}
+
+Sys resolve4(const uint64_t* a) { return resolve_ip(a, AF_INET); }
+Sys resolve6(const uint64_t* a) { return resolve_ip(a, AF_INET6); }
+
+bool net_call'''),
+])
+edit("kernel/bsd_sysctl.cpp",[
+    ("Sys resolve4(const uint64_t* a);","Sys resolve4(const uint64_t* a);\nSys resolve6(const uint64_t* a);"),
+    ('constexpr char kResolve4Name[] = "net.idroid.resolve4";',
+     'constexpr char kResolve4Name[] = "net.idroid.resolve4";\nconstexpr char kResolve6Name[] = "net.idroid.resolve6";\nconstexpr int kResolve6Oid = 0x1ffe;'),
+    ("if (n == 1 && name[0] == kResolve4Oid) return resolve4(a);",
+     "if (n == 1 && name[0] == kResolve4Oid) return resolve4(a);\n  if (n == 1 && name[0] == kResolve6Oid) return resolve6(a);"),
+    ("if (a[1] == sizeof(kResolve4Name) - 1 && !memcmp(nm, kResolve4Name, a[1])) return resolve4(a);",
+     "if (a[1] == sizeof(kResolve4Name) - 1 && !memcmp(nm, kResolve4Name, a[1])) return resolve4(a);\n  if (a[1] == sizeof(kResolve6Name) - 1 && !memcmp(nm, kResolve6Name, a[1])) return resolve6(a);"),
+])
+# XPC DNS-SD answers and libc's local DNS server both handle AAAA.
+edit("guest/dns/idroid-dns.c",[
+    ('addr ? 4 : 0','addr ? (type == 28 ? 16 : 4) : 0'),
+    ('''    add_record(results, q.name, 28, NULL);''',
+     '''    struct in6_addr addresses6[16];
+    size_t len6 = sizeof addresses6;
+    if (sysctlbyname("net.idroid.resolve6", addresses6, &len6, (void*)q.host, q.host_len) ||
+        len6 > sizeof addresses6 || len6 % 16) len6 = 0;
+    if (!len6) add_record(results, q.name, 28, NULL);
+    for (size_t i = 0; i < len6 / 16; ++i) add_record(results, q.name, 28, &addresses6[i]);'''),
+    ('type == 1 && qclass == 1 && name_len', '(type == 1 || type == 28) && qclass == 1 && name_len'),
+    ('''    uint32_t addresses[16];
+    size_t size = sizeof addresses;
+    name[name_len] = 0;
+    if (sysctlbyname("net.idroid.resolve4", addresses, &size, name, name_len)) {
+      size = 0;
+      out[3] = 0x82; // SERVFAIL: do not negatively cache a transport failure
+    }
+    if (size > sizeof addresses) size = sizeof addresses;
+    if (size / 4 > (sizeof out - len) / 16) out[2] |= 0x02; // TC: not all A records fit
+    for (size_t i = 0; i < size / 4 && len + 16 <= sizeof out; ++i, ++count) {
+      // The name is the question's (a pointer to offset 12), class IN, a minute.
+      const uint8_t rr[12] = {0xc0, kDnsHeader, 0, 1, 0, 1, 0, 0, 0, kDnsTtl, 0, 4};
+      memcpy(out + len, rr, sizeof rr);
+      memcpy(out + len + sizeof rr, &addresses[i], 4);
+      len += 16;
+    }''',
+     '''    uint8_t addresses[256];
+    const size_t width = type == 28 ? 16 : 4;
+    size_t size = width * 16;
+    name[name_len] = 0;
+    if (sysctlbyname(type == 28 ? "net.idroid.resolve6" : "net.idroid.resolve4", addresses, &size, name, name_len) ||
+        size > width * 16 || size % width) {
+      size = 0;
+      out[3] = 0x82;
+    }
+    if (size / width > (sizeof out - len) / (12 + width)) out[2] |= 0x02;
+    for (size_t i = 0; i < size / width && len + 12 + width <= sizeof out; ++i, ++count) {
+      const uint8_t rr[12] = {0xc0, kDnsHeader, 0, (uint8_t)type, 0, 1, 0, 0, 0, kDnsTtl, 0, (uint8_t)width};
+      memcpy(out + len, rr, sizeof rr);
+      memcpy(out + len + sizeof rr, addresses + i * width, width);
+      len += 12 + width;
+    }'''),
+])
+# Preserve the previous API and its tests; replace only the response parser.
+p=src/"kernel/dns_proxy.h"
+s=p.read_text()
+start=s.index("// Preserve the existing treatment")
+p.write_text(s[:start]+(here/"dns_family.inc").read_text())
+for name,dest in [("dns_family_test.cpp","tests/host")]:
+    p=src/dest/name
+    if p.exists(): raise RuntimeError(f"refuse overwrite {p}")
+    shutil.copyfile(here/name,p)
