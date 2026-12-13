@@ -833,7 +833,7 @@ edit("kernel/bsd_net.cpp",[
 void net_necp_before_fork() { g_necp.before_fork(); }
 void net_necp_after_fork(bool child) { g_necp.after_fork(child); }
 void net_necp_reset() { g_necp.reset(); }
-uint64_t net_necp_close_key(int fd) { return g_necp.is_session(fd) ? necp_state::cookie(fd) : 0; }
+uint64_t net_necp_close_key(int fd) { return g_necp.close_key(fd); }
 void net_necp_closed(uint64_t key) { g_necp.closed(key); }'''),
     ('case B_necp_open: *out = host(eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK)); return true;',
      'case B_necp_open: *out = host(g_necp.open(a[0])); return true;'),

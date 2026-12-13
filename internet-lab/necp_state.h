@@ -12,6 +12,9 @@
 #include <cstdlib>
 #include <cstring>
 #include <array>
+#include <atomic>
+#include <cstddef>
+#include <utility>
 #include <algorithm>
 #include <mutex>
 #include <vector>
@@ -32,7 +35,8 @@ inline uint64_t cookie(int fd){
 inline int pin(uint64_t key,int hint){
  if(!key)return -1;
  auto check=[&](int fd){int p=fcntl(fd,F_DUPFD_CLOEXEC,0);if(p<0)return -1;
-  if(cookie(p)==key)return p;close(p);return -1;};
+  if(cookie(p)==key)return p;
+  close(p);return -1;};
  int p=check(hint);if(p>=0)return p;
  DIR* dir=opendir("/proc/self/fd");if(!dir)return -1;
  while(auto* e=readdir(dir)){
@@ -69,11 +73,13 @@ struct Client{Id id;Bytes parameters;std::vector<Id> flows;Bytes last;bool unrea
 struct Session{uint64_t key;int hint;std::vector<Client> clients;};
 class Registry{
  std::mutex lock;
+ std::atomic<bool> active{false};
  std::vector<Session> sessions;
  std::vector<Binding> bindings;
  static constexpr size_t max_sessions=64,max_clients=512,max_flows=64,max_bindings=2048;
  Session* session(uint64_t k){
-  for(auto& s:sessions)if(s.key==k)return &s;return nullptr;
+  for(auto& s:sessions)if(s.key==k)return &s;
+  return nullptr;
  }
  Client* client(Session& s,const Id& id){
   for(auto& c:s.clients)if(c.id==id||std::find(c.flows.begin(),c.flows.end(),id)!=c.flows.end())return &c;
@@ -88,7 +94,8 @@ class Registry{
   for(auto i=sessions.begin();i!=sessions.end();){
    int p=pin(i->key,i->hint);
    if(p>=0){close(p);++i;continue;}
-   for(auto& c:i->clients)erase_client(c);i=sessions.erase(i);
+   for(auto& c:i->clients)erase_client(c);
+   i=sessions.erase(i);
   }
   for(auto i=bindings.begin();i!=bindings.end();){
    int p=pin(i->socket,i->hint);
@@ -139,15 +146,23 @@ public:
   uint64_t key=cookie(fd);
   std::lock_guard<std::mutex> guard(lock);prune();
   if(!key||sessions.size()>=max_sessions){close(fd);errno=key?ENOSPC:ENOTSUP;return -1;}
-  sessions.push_back({key,fd,{}});return fd;
+  sessions.push_back({key,fd,{}});active.store(true,std::memory_order_release);return fd;
  }
  // Called with the process fork lock held, so no child inherits a half-
  // mutated vector. Darwin observers/claim and cross-process sharing are
  // deliberately unsupported in this candidate.
  void before_fork(){lock.lock();}
- void after_fork(bool child){if(child){sessions.clear();bindings.clear();}lock.unlock();}
- void reset(){std::lock_guard<std::mutex> guard(lock);sessions.clear();bindings.clear();}
- bool is_session(int fd){std::lock_guard<std::mutex> guard(lock);return session(cookie(fd))!=nullptr;}
+ void after_fork(bool child){if(child){sessions.clear();bindings.clear();active.store(false,std::memory_order_release);}lock.unlock();}
+ void reset(){std::lock_guard<std::mutex> guard(lock);sessions.clear();bindings.clear();active.store(false,std::memory_order_release);}
+ bool is_session(int fd){if(!active.load(std::memory_order_acquire))return false;std::lock_guard<std::mutex> guard(lock);return session(cookie(fd))!=nullptr;}
+ uint64_t close_key(int fd){
+  if(!active.load(std::memory_order_acquire))return 0;
+  uint64_t key=cookie(fd);if(!key)return 0;
+  std::lock_guard<std::mutex> guard(lock);
+  if(session(key))return key;
+  for(const auto& b:bindings)if(b.socket==key)return key;
+  return 0;
+ }
  void closed(uint64_t key){
   if(!key)return;
   std::lock_guard<std::mutex> guard(lock);
@@ -155,13 +170,25 @@ public:
    int p=pin(key,s->hint);if(p>=0){close(p);return;}
    for(auto& c:s->clients)erase_client(c);
    sessions.erase(std::remove_if(sessions.begin(),sessions.end(),[&](const Session& x){return x.key==key;}),sessions.end());
+   active.store(!sessions.empty(),std::memory_order_release);
+   return;
+  }
+  for(auto b=bindings.begin();b!=bindings.end();++b){
+   if(b->socket!=key)continue;
+   int p=pin(key,b->hint);if(p>=0){close(p);return;}
+   for(auto& owner:sessions)if(auto* c=client(owner,b->id)){
+    c->unread=true;int session_fd=pin(owner.key,owner.hint);
+    if(session_fd>=0){notify(session_fd);close(session_fd);}
+   }
+   bindings.erase(b);return;
   }
  }
  int add(int fd,const Id& id,const uint8_t* p,size_t n){
   if(zero(id)||!parameters_valid(p,n))return EINVAL;
   std::lock_guard<std::mutex> guard(lock);auto* s=session(cookie(fd));if(!s)return EBADF;
   size_t count=0;for(auto& item:sessions)count+=item.clients.size();
-  if(count>=max_clients)return ENOSPC;if(known(id))return EEXIST;
+  if(count>=max_clients)return ENOSPC;
+  if(known(id))return EEXIST;
   s->clients.push_back({id,Bytes(p,p+n),{},{},true});notify(fd);return 0;
  }
  int remove(int fd,const Id& id,bool flow){
@@ -171,7 +198,8 @@ public:
    auto i=std::find(c->flows.begin(),c->flows.end(),id);if(i==c->flows.end())return ENOENT;
    drop(id);c->flows.erase(i);c->unread=true;notify(fd);
   }else{
-   if(c->id!=id)return ENOENT;erase_client(*c);
+   if(c->id!=id)return ENOENT;
+   erase_client(*c);
    s->clients.erase(std::remove_if(s->clients.begin(),s->clients.end(),[&](const Client& x){return x.id==id;}),s->clients.end());
    clear_notice(fd,*s);
   }
@@ -180,7 +208,8 @@ public:
  int add_flow(int fd,const Id& parent,const Id& flow){
   std::lock_guard<std::mutex> guard(lock);auto* s=session(cookie(fd));if(!s)return EBADF;
   auto* c=client(*s,parent);if(!c||c->id!=parent)return ENOENT;
-  if(zero(flow)||known(flow))return EEXIST;if(c->flows.size()>=max_flows)return ENOSPC;
+  if(zero(flow)||known(flow))return EEXIST;
+  if(c->flows.size()>=max_flows)return ENOSPC;
   c->flows.push_back(flow);c->unread=true;notify(fd);return 0;
  }
  int copy_parameters(int fd,const Id& id,uint8_t* out,size_t cap,size_t& n){
@@ -199,7 +228,8 @@ public:
  }
  Id association(int fd){
   std::lock_guard<std::mutex> guard(lock);uint64_t key=cookie(fd);
-  for(auto& b:bindings)if(b.socket==key)return b.id;return {};
+  for(auto& b:bindings)if(b.socket==key)return b.id;
+  return {};
  }
  int result(int fd,const Id& id,Bytes base,uint8_t* out,size_t cap,size_t& n,bool updated){
   std::lock_guard<std::mutex> guard(lock);auto* s=session(cookie(fd));if(!s)return EBADF;
