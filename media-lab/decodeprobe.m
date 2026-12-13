@@ -27,12 +27,21 @@ static void decoded(void* ref,void* source,OSStatus status,VTDecodeInfoFlags fla
 int main(int argc,char** argv){@autoreleasepool{
  setvbuf(stdout,NULL,_IONBF,0);
  if(argc==3&&!strcmp(argv[2],"boot")) {
-  // Avoid racing the initial boot. Actual Mach services are looked up
-  // by AVFoundation/VideoToolbox; no fabricated readiness or output.
-  for(int n=0;n<60&&access("/private/var/idroid/home-ready",F_OK);++n)sleep(2);
+  // Codec services are demand-launched; do not make decoding depend on SpringBoard.
+  // The actual service lookup and decoded frame checks remain mandatory.
   puts("booted guest media probe starting");
  }else if(argc!=2)return 2;
- AVURLAsset* asset=[AVURLAsset URLAssetWithURL:[NSURL fileURLWithPath:@(argv[1])] options:nil];
+ NSString* path=[NSString stringWithUTF8String:argv[1]];
+ NSError* statError=nil;
+ NSDictionary* fileInfo=[[NSFileManager defaultManager] attributesOfItemAtPath:path error:&statError];
+ printf("MP4 fixture %s bytes=%llu\n",argv[1],[fileInfo[NSFileSize] unsignedLongLongValue]);
+ if(!fileInfo||![fileInfo[NSFileSize] unsignedLongLongValue]){NSLog(@"Fixture unavailable: %@",statError);return 1;}
+ AVURLAsset* asset=[AVURLAsset URLAssetWithURL:[NSURL fileURLWithPath:path] options:nil];
+ dispatch_semaphore_t loaded=dispatch_semaphore_create(0);
+ [asset loadValuesAsynchronouslyForKeys:@[@"tracks"] completionHandler:^{dispatch_semaphore_signal(loaded);}];
+ if(dispatch_semaphore_wait(loaded,dispatch_time(DISPATCH_TIME_NOW,30*NSEC_PER_SEC))){puts("AVAsset tracks timed out");return 1;}
+ NSError* tracksError=nil;
+ if([asset statusOfValueForKey:@"tracks" error:&tracksError]!=AVKeyValueStatusLoaded){NSLog(@"AVAsset track load failed: %@",tracksError);return 1;}
  NSArray<AVAssetTrack*>* tracks=[asset tracksWithMediaType:AVMediaTypeVideo];
  if(!tracks.count){puts("No video track");return 1;}
  NSError* error=nil;AVAssetReader* reader=[[AVAssetReader alloc] initWithAsset:asset error:&error];

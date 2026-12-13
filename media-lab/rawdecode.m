@@ -27,13 +27,14 @@ static uint32_t word(const uint8_t* p){return (uint32_t)p[0]<<24|(uint32_t)p[1]<
 int main(int argc,char** argv){@autoreleasepool{
  setvbuf(stdout,NULL,_IONBF,0);
  if(argc==3&&!strcmp(argv[2],"boot")) {
-  // Avoid racing the initial boot. Actual Mach services are looked up
-  // by AVFoundation/VideoToolbox; no fabricated readiness or output.
-  for(int n=0;n<60&&access("/private/var/idroid/home-ready",F_OK);++n)sleep(2);
+  // Codec services are demand-launched; do not make decoding depend on SpringBoard.
+  // The actual service lookup and decoded frame checks remain mandatory.
   puts("booted guest media probe starting");
  }else if(argc!=2)return 2;
- NSData* file=[NSData dataWithContentsOfFile:[NSString stringWithUTF8String:argv[1]]];
- if(file.length<16||file.length>16*1024*1024){puts("Bad fixture file");return 1;}
+ NSError* fileError=nil;
+ NSData* file=[NSData dataWithContentsOfFile:[NSString stringWithUTF8String:argv[1]] options:0 error:&fileError];
+ printf("Raw fixture %s bytes=%zu\n",argv[1],(size_t)file.length);
+ if(file.length<16||file.length>16*1024*1024){NSLog(@"Bad fixture file: %@",fileError);return 1;}
  const uint8_t* p=file.bytes;size_t left=file.length;
  if(memcmp(p,"IDH1",4))return 1;
  size_t ns=word(p+4),np=word(p+8),count=word(p+12);
@@ -41,15 +42,19 @@ int main(int argc,char** argv){@autoreleasepool{
  if(!ns||!np||ns+np>left||!count||count>1000)return 1;
  const uint8_t* sets[]={p,p+ns};size_t lens[]={ns,np};
  CMVideoFormatDescriptionRef fmt=NULL;
+ puts("Creating H264 format description");
  OSStatus err=CMVideoFormatDescriptionCreateFromH264ParameterSets(NULL,2,sets,lens,4,&fmt);
  if(err||!fmt){printf("format status %d\n",(int)err);return 1;}
  p+=ns+np;left-=ns+np;
  VTDecompressionSessionRef session=NULL;
  NSDictionary* attrs=@{(__bridge NSString*)kCVPixelBufferPixelFormatTypeKey:@(kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange)};
  VTDecompressionOutputCallbackRecord cb={decoded,NULL};
+ puts("Creating VideoToolbox session");
  err=VTDecompressionSessionCreate(NULL,fmt,NULL,(__bridge CFDictionaryRef)attrs,&cb,&session);
  if(err||!session){printf("VT create status %d\n",(int)err);CFRelease(fmt);return 1;}
+ puts("VideoToolbox session created");
  for(size_t i=0;i<count&&i<72;i++){
+  if(i==0)puts("Submitting first compressed access unit");
   if(left<4){failure=-3;break;}
   size_t n=word(p);p+=4;left-=4;
   if(!n||n>left){failure=-4;break;}
