@@ -1146,7 +1146,7 @@ edit("kernel/bsd_net.cpp",[
     memcpy(&req_index, id, sizeof req_index);
     Interface iface{};
     if (req_index == kInterfaceIndex) iface = {"en0", kInterfaceIndex, 1, 3, 0, network_policy::interface_flags(ipv4_route(), ipv6_route()), 1500};
-    else if (req_index == 1) iface = {"lo0", 1, 1, 1, 0, 0, 16384};
+    else if (req_index == 1) iface = {"lo0", 1, 1, 1, 0, network_policy::interface_flags(true, true), 16384};
     else return Sys::fail(d::ENOENT_);
     memset(buf, 0, size);
     memcpy(buf, &iface, sizeof iface);''',
