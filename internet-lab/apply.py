@@ -663,3 +663,33 @@ edit("kernel/bsd_sysctl.cpp",[
       return copy_out(a[2], &resolver_oid, sizeof resolver_oid) ? Sys::ok() : Sys::fail(d::EFAULT_);
     }'''),
 ])
+
+
+# Map real Darwin socket option values to host values, not advisory success.
+# TCP keepalive/low-water options are used by long-lived HTTPS connections.
+# Datagram traffic class and hop limit are used by QUIC stacks. This does
+# not implement NECP flow migration or declare HTTP/3 supported.
+edit("kernel/bsd_net.cpp",[
+    ('#include "network_source.h"', '#include "network_source.h"\n#include "network_options.h"'),
+    ('''  } else if (level == IPPROTO_IP && opt == 3) {
+    opt = IP_TOS;
+  } else if (level == IPPROTO_TCP && opt == 1) {
+    opt = TCP_NODELAY;
+  } else if (level == IPPROTO_IPV6 && opt == 27) {
+    opt = IPV6_V6ONLY;
+  } else if (!out_if) {''',
+     '''  } else if (int mapped = network_options::translate(level, opt); mapped >= 0) {
+    opt = mapped;
+  } else if (!out_if) {'''),
+    ('''      case 8: opt = SO_KEEPALIVE; break;
+      case 0x20: opt = SO_BROADCAST; break;''',
+     '''      case 8: opt = SO_KEEPALIVE; break;
+      case 0x10: opt = SO_DONTROUTE; break;
+      case 0x20: opt = SO_BROADCAST; break;
+      case 0x100: opt = SO_OOBINLINE; break;
+      case 0x1080: opt = SO_LINGER; break;'''),
+])
+for name,dest in [("network_options.h","kernel"),("network_options_test.cpp","tests/host")]:
+    p=src/dest/name
+    if p.exists(): raise RuntimeError(f"refuse overwrite {p}")
+    shutil.copyfile(here/name,p)

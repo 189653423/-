@@ -112,6 +112,8 @@ jobs:
           /tmp/network-v6
           c++ -std=c++20 -O2 -Wall -Wextra -Werror -fsanitize=undefined -fno-sanitize-recover=all tests/host/network_source_test.cpp -o /tmp/network-source
           /tmp/network-source
+          c++ -std=c++20 -O2 -Wall -Wextra -Werror -fsanitize=undefined -fno-sanitize-recover=all tests/host/network_options_test.cpp -o /tmp/network-options
+          /tmp/network-options
       - name: Compare original and optimized real attribute encoder records
         if: matrix.runner == 'ubuntu-24.04-arm'
         run: |

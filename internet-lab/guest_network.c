@@ -6,6 +6,7 @@
 #include <errno.h>
 #include <ifaddrs.h>
 #include <net/if.h>
+#include <netinet/tcp.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
@@ -45,5 +46,18 @@ int main(void) {
       loop6|=IN6_IS_ADDR_LOOPBACK(&((struct sockaddr_in6*)i->ifa_addr)->sin6_addr);
   }
   freeifaddrs(list);assert(loop6);
+  int tcp=socket(AF_INET,SOCK_STREAM,0),udp=socket(AF_INET6,SOCK_DGRAM,0);
+  assert(tcp>=0&&udp>=0);
+  struct {int fd,level,opt,value;} opts[]={
+    {tcp,IPPROTO_TCP,1,1},{tcp,IPPROTO_TCP,0x10,30},{tcp,IPPROTO_TCP,0x101,5},
+    {tcp,IPPROTO_TCP,0x102,3},{tcp,IPPROTO_TCP,0x201,16384},
+    {tcp,IPPROTO_IP,4,64},{tcp,IPPROTO_IP,3,32},
+    {udp,IPPROTO_IPV6,4,64},{udp,IPPROTO_IPV6,27,1},{udp,IPPROTO_IPV6,36,32}};
+  for(unsigned i=0;i<sizeof opts/sizeof opts[0];i++){
+    int actual=-1;socklen_t n=sizeof actual;
+    assert(!setsockopt(opts[i].fd,opts[i].level,opts[i].opt,&opts[i].value,sizeof(int)));
+    assert(!getsockopt(opts[i].fd,opts[i].level,opts[i].opt,&actual,&n)&&n==sizeof actual&&actual==opts[i].value);
+  }
+  close(tcp);close(udp);puts("PASS guest socket options");
   puts("done");
 }
