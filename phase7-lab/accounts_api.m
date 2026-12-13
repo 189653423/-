@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Read-only compatibility diagnostic in a fresh offline guest.
+// Independent read-only compatibility diagnostics; disposable offline guest.
 // No credentials, account creation, private entitlements or identity changes.
 #import <Foundation/Foundation.h>
 #import <objc/message.h>
 #import <objc/runtime.h>
 #import <dlfcn.h>
 #include <stdio.h>
-#include <unistd.h>
+#include <string.h>
 
 static void error_line(const char *operation, NSError *error) {
     printf("%s error-domain=%s error-code=%ld\n",operation,
@@ -15,84 +15,68 @@ static void error_line(const char *operation, NSError *error) {
 static const char *result_class(id value) {
     return value ? object_getClassName(value) : "nil";
 }
-static int fail(const char *reason) {
-    printf("accounts-failed=%s\n",reason);
+static int finish(BOOL ok, const char *reason) {
+    if(!ok)printf("accounts-failed=%s\n",reason);
     puts("accounts-probe-finished");
-    return 1;
+    return ok ? 0 : 1;
 }
-int main(void) {
+int main(int argc, char **argv) {
  @autoreleasepool {
     setvbuf(stdout,NULL,_IONBF,0);
+    if(argc!=2)return finish(NO,"invalid-arguments");
+    const char *mode=argv[1];
+    BOOL isType=strcmp(mode,"known-type")==0;
+    BOOL isItem=strcmp(mode,"missing-account")==0;
+    BOOL isList=strcmp(mode,"enumeration")==0;
+    if(!isType && !isItem && !isList)return finish(NO,"invalid-mode");
+    printf("accounts-step=%s\n",mode);
     void *lib=dlopen("/System/Library/Frameworks/Accounts.framework/Accounts",RTLD_NOW|RTLD_LOCAL);
-    if(!lib)return fail("framework-load");
+    if(!lib)return finish(NO,"framework-load");
     Class storeClass=NSClassFromString(@"ACAccountStore");
     Class typeClass=NSClassFromString(@"ACAccountType");
-    if(!storeClass||!typeClass)return fail("runtime-classes");
-    SEL typeSel=NSSelectorFromString(@"accountTypeWithAccountTypeIdentifier:error:");
-    SEL listSel=NSSelectorFromString(@"accountsWithAccountTypeIdentifiers:error:");
-    SEL itemSel=NSSelectorFromString(@"accountWithIdentifier:error:");
-    SEL identifierSel=NSSelectorFromString(@"identifier");
+    if(!storeClass || !typeClass)return finish(NO,"runtime-classes");
+    id store=[[storeClass alloc] init];
+    if(!store)return finish(NO,"store-init");
+    SEL sel=NSSelectorFromString(isType ? @"accountTypeWithAccountTypeIdentifier:error:" :
+        isItem ? @"accountWithIdentifier:error:" : @"accountsWithAccountTypeIdentifiers:error:");
+    if(![store respondsToSelector:sel])return finish(NO,"runtime-selector-unavailable");
     typedef id (*Lookup)(id,SEL,id,NSError *__autoreleasing *);
     Lookup invoke=(Lookup)objc_msgSend;
     NSError *error=nil;
-    id store=nil;
-    id type=nil;
     NSString *known=@"com.apple.account.iCloud";
 
-    // launchd runs the client and daemon concurrently. A Mach lookup is not
-    // service readiness. Retry only an ambiguous nil/no-error response with
-    // a fresh store, and never retry or hide an explicit authorization error.
-    // The host watchdog still bounds a hung synchronous call.
-    puts("accounts-step=known-type");
-    for(unsigned attempt=1; attempt<=12; ++attempt) {
-        @autoreleasepool {
-            store=[[storeClass alloc] init];
-            if(!store)return fail("store-init");
-            if(![store respondsToSelector:typeSel] || ![store respondsToSelector:listSel] ||
-               ![store respondsToSelector:itemSel])return fail("runtime-selectors-unavailable");
-            error=nil;
-            type=invoke(store,typeSel,known,&error);
-            printf("known-type-attempt=%u result-class=%s\n",attempt,result_class(type));
-            error_line("known-type-attempt",error);
+    // One RPC per process. A blocked type lookup must not prevent the
+    // other native calls from executing. No repeated XPC reconnections.
+    if(isType) {
+        id type=invoke(store,sel,known,&error);
+        error_line(mode,error);
+        printf("known-type-result-class=%s\n",result_class(type));
+        SEL identifierSel=NSSelectorFromString(@"identifier");
+        BOOL ok=NO;
+        if(!error && [type isKindOfClass:typeClass] && [type respondsToSelector:identifierSel]) {
+            id identifier=((id(*)(id,SEL))objc_msgSend)(type,identifierSel);
+            ok=[identifier isKindOfClass:NSString.class] && [identifier isEqualToString:known];
         }
-        if(type || error || attempt==12)break;
-        sleep(1);
+        if(ok)puts("known-type-match=1");
+        return finish(ok,mode);
     }
-    error_line("known-type",error);
-    BOOL typeOK=NO;
-    if(!error && [type isKindOfClass:typeClass] && [type respondsToSelector:identifierSel]) {
-        id identifier=((id(*)(id,SEL))objc_msgSend)(type,identifierSel);
-        typeOK=[identifier isKindOfClass:NSString.class] && [identifier isEqualToString:known];
+    if(isItem) {
+        NSString *missing=[@"dev.idroid.phase7.nonexistent." stringByAppendingString:NSUUID.UUID.UUIDString];
+        id account=invoke(store,sel,missing,&error);
+        error_line(mode,error);
+        printf("missing-account-result-class=%s\n",result_class(account));
+        BOOL ok=!account && !error;
+        if(ok)puts("missing-account-empty=1");
+        return finish(ok,mode);
     }
-    if(typeOK)puts("known-type-match=1");
-    else puts("accounts-failed=known-type");
-
-    // Continue independent, read-only operations even when type lookup fails.
-    // A nil account with an explicit error is not proof of a successful lookup.
-    NSString *missing=[@"dev.idroid.phase7.nonexistent." stringByAppendingString:NSUUID.UUID.UUIDString];
-    puts("accounts-step=missing-account");
-    error=nil;
-    id account=invoke(store,itemSel,missing,&error);
-    error_line("missing-account",error);
-    printf("missing-account-result-class=%s\n",result_class(account));
-    BOOL missingOK=!account && !error;
-    if(missingOK)puts("missing-account-empty=1");
-    else puts("accounts-failed=missing-account");
-
-    puts("accounts-step=enumeration");
-    error=nil;
-    id items=invoke(store,listSel,@[known],&error);
-    error_line("enumeration",error);
+    id items=invoke(store,sel,@[known],&error);
+    error_line(mode,error);
     printf("enumeration-result-class=%s\n",result_class(items));
-    BOOL enumerationOK=NO;
+    BOOL ok=NO;
     if(!error && [items isKindOfClass:NSArray.class]) {
         printf("enumeration-count=%lu\n",(unsigned long)[items count]);
-        enumerationOK=[items count]==0;
+        ok=[items count]==0;
     }
-    if(!enumerationOK)puts("accounts-failed=enumeration");
-    unsigned checks=(unsigned)typeOK+(unsigned)missingOK+(unsigned)enumerationOK;
-    printf("accounts-api-checks=%u/3\n",checks);
-    puts("accounts-probe-finished");
-    return checks==3 ? 0 : 1;
+    return finish(ok,mode);
  }
 }
