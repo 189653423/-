@@ -99,3 +99,54 @@ for name,dest in [("dns_family_test.cpp","tests/host")]:
     p=src/dest/name
     if p.exists(): raise RuntimeError(f"refuse overwrite {p}")
     shutil.copyfile(here/name,p)
+
+
+# The old fixture represented an incomplete 401 header as a valid empty
+# answer. Update it to the real protocol, and reject that truncated header.
+edit("tests/host/dns_proxy_test.cpp",[
+    ("  test({'4','0','1',0},true,0);",
+     '''  std::vector<uint8_t> negative={'4','0','1',0,0,0,0,4};
+  int32_t e=7; auto* raw=reinterpret_cast<uint8_t*>(&e);
+  negative.insert(negative.end(),raw,raw+4); test(negative,true,0);
+  test({'4','0','1',0},false,0);'''),
+    ("(8 cases)", "(9 cases)"),
+])
+# One active default-network identity, with callbacks in their documented
+# order. Late property/lost events from a retired network are ignored.
+edit("app/src/dev/idroid/panel/NetworkLink.java",[
+    ('''    private Network active;''','''    private final DefaultNetworkState<Network> state = new DefaultNetworkState<>();'''),
+    ('''            current.active = cm.getActiveNetwork();
+            current.write(current.active == null ? null : cm.getLinkProperties(current.active));''',
+     '''            Network initial = cm.getActiveNetwork();
+            current.state.available(initial);
+            current.write(initial == null ? null : cm.getLinkProperties(initial));'''),
+    ('''    @Override public void onLinkPropertiesChanged(Network network, LinkProperties properties) {
+        synchronized (NetworkLink.class) {
+            if (current != this) return;
+            active = network;
+            write(properties);
+        }
+    }''',
+     '''    @Override public void onAvailable(Network network) {
+        synchronized (NetworkLink.class) {
+            if (current != this) return;
+            if (state.available(network)) write(null);
+        }
+    }
+
+    @Override public void onLinkPropertiesChanged(Network network, LinkProperties properties) {
+        synchronized (NetworkLink.class) {
+            if (current != this || !state.matches(network)) return;
+            write(properties);
+        }
+    }'''),
+    ('''            if (current != this || !network.equals(active)) return;
+            active = null;
+            write(null);''',
+     '''            if (current != this || !state.lost(network)) return;
+            write(null);'''),
+])
+for name,dest in [("DefaultNetworkState.java","app/src/dev/idroid/panel"),("DefaultNetworkStateTest.java","tests/host")]:
+    p=src/dest/name
+    if p.exists(): raise RuntimeError(f"refuse overwrite {p}")
+    shutil.copyfile(here/name,p)

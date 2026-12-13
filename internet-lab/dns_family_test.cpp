@@ -40,5 +40,14 @@ int main(){
         bad=b;bad[7]=2;run(f,bad,64,false,0);
         bad=b;bad.resize(26);run(f,bad,64,false,0);
     }
-    puts("PASS: IPv4/IPv6 fragmented transport, capacity limits, terminal validation, malformed records (12 scenarios)");
+    for(int f:{AF_INET,AF_INET6}){
+        for(int32_t e:{2,4,7,8,11,0}){
+            std::vector<uint8_t> b={'4','0','1',0,0,0,0,4};
+            auto p=reinterpret_cast<uint8_t*>(&e);b.insert(b.end(),p,p+4);
+            run(f,b,64,e==7||e==8,0);
+        }
+        run(f,{'4','0','1',0},64,false,0);
+        run(f,{'4','0','1',0,0,0,0,4,7},64,false,0);
+    }
+    puts("PASS: IPv4/IPv6 fragmented transport, terminal validation and typed negative answers (28 scenarios)");
 }

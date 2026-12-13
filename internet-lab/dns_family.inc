@@ -9,7 +9,17 @@ inline bool resolve_family(int fd, const char* query,size_t n,uint8_t* out,size_
   if(!transfer(fd,const_cast<char*>(query),n,true,deadline))return false;
   char status[4];
   if(!transfer(fd,status,sizeof status,false,deadline))return false;
-  if(memcmp(status,"222",4))return !memcmp(status,"401",4); // existing negative-status policy
+  if(memcmp(status,"222",4)){
+    // Android SocketClient sends a BE32 length then native int32 EAI
+    // value. Only a complete authoritative no-address answer is empty.
+    // These are Android ABI constants, NOT glibc's negative EAI values.
+    if(memcmp(status,"401",4))return false;
+    uint32_t size;
+    int32_t error;
+    if(!transfer(fd,&size,4,false,deadline)||ntohl(size)!=4||
+       !transfer(fd,&error,4,false,deadline))return false;
+    return error==7||error==8; // EAI_NODATA / EAI_NONAME
+  }
   size_t used=0;
   for(unsigned records=0;records<=256;++records){
     uint32_t present;
