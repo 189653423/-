@@ -105,3 +105,83 @@ for name in ["ui_stage_apps.go","ui_stage_apps_test.go"]:
     p=src/"tools/fwprep"/name
     if p.exists(): raise RuntimeError(f"refuse overwrite {p}")
     shutil.copyfile(here/name,p)
+
+
+# Touch IDs -1 (free) and -2 (synthetic back) are distinct. Track the
+# lifetime of each synthetic gesture so a delayed callback cannot use a
+# recycled slot after a disconnect, cancellation, or new gesture.
+edit("app/src/dev/idroid/panel/PanelView.java", [
+    ("private final int[] pointerOfFinger = new int[MAX_FINGERS];", "private final TouchSlots touchSlots = new TouchSlots(MAX_FINGERS);"),
+    ("        java.util.Arrays.fill(pointerOfFinger, -1);\n", ""),
+    ("    void cancelTouches() {", "    synchronized void cancelTouches() {"),
+    ("            if (pointerOfFinger[f] < 0) continue;  // free, or the back gesture's own\n            link.touch(now, f, PanelLink.CANCEL, fingerX[f], fingerY[f]);\n            pointerOfFinger[f] = -1;",
+     """            if (touchSlots.isFree(f)) continue;
+            link.touch(now, f, PanelLink.CANCEL,
+                    f == backFinger ? backX : fingerX[f],
+                    f == backFinger ? backY : fingerY[f]);
+            touchSlots.release(f);"""),
+    ("        if (waking) {\n            waking = false;\n            refreshControls();",
+     "        backFinger = -1;\n        backEnding = false;\n        if (waking) {\n            waking = false;\n            refreshControls();"),
+    ("    public void onConnection(PanelLink source, boolean isConnected) {", "    public synchronized void onConnection(PanelLink source, boolean isConnected) {"),
+    ("        if (!isConnected) java.util.Arrays.fill(pointerOfFinger, -1);",
+     """        if (!isConnected) {
+            touchSlots.reset();
+            backFinger = -1;
+            backEnding = false;
+            waking = false;
+        }"""),
+    ("""    private int fingerOf(int pointerId, boolean assign) {
+        for (int f = 0; f < MAX_FINGERS; ++f)
+            if (pointerOfFinger[f] == pointerId) return f;
+        if (assign)
+            for (int f = 0; f < MAX_FINGERS; ++f)
+                if (pointerOfFinger[f] < 0) {
+                    pointerOfFinger[f] = pointerId;
+                    return f;
+                }
+        return -1;
+    }""",
+     """    private int fingerOf(int pointerId, boolean assign) {
+        return touchSlots.find(pointerId, assign);
+    }"""),
+    ("    private static final int SYNTHETIC = -2;", "    private static final int SYNTHETIC = TouchSlots.SYNTHETIC;"),
+    ("    boolean backStart(float touchX, float touchY) {", "    synchronized boolean backStart(float touchX, float touchY) {"),
+    ("    void backMove(float touchX, float touchY) {", "    synchronized void backMove(float touchX, float touchY) {"),
+    ("    void backEnd(boolean commit) {", "    synchronized void backEnd(boolean commit) {"),
+    ("        final int f = backFinger;\n        final float from",
+     "        final int f = backFinger;\n        final long lifetime = touchSlots.lifetime(f);\n        final float from"),
+    ("""                if (backFinger != f || !backHeld()) return;
+                backX = from + (to - from) * step / BACK_END_STEPS;
+                link.touch(0, f, PanelLink.MOVE, backX, backY);
+                if (step == BACK_END_STEPS) {
+                    link.touch(0, f, PanelLink.UP, backX, backY);
+                    pointerOfFinger[f] = -1;
+                    backFinger = -1;
+                }""",
+     """                synchronized (PanelView.this) {
+                    if (backFinger != f || !touchSlots.holds(f, SYNTHETIC, lifetime)) return;
+                    backX = from + (to - from) * step / BACK_END_STEPS;
+                    link.touch(0, f, PanelLink.MOVE, backX, backY);
+                    if (step == BACK_END_STEPS) {
+                        link.touch(0, f, PanelLink.UP, backX, backY);
+                        touchSlots.release(f);
+                        backFinger = -1;
+                        backEnding = false;
+                    }
+                }"""),
+    ("pointerOfFinger[backFinger] != SYNTHETIC", "!touchSlots.isOwner(backFinger, SYNTHETIC)"),
+    ("    private boolean touch(MotionEvent e) {", "    private synchronized boolean touch(MotionEvent e) {"),
+])
+p=src/"app/src/dev/idroid/panel/PanelView.java"
+s=p.read_text()
+if s.count("pointerOfFinger[f] = -1;") != 2: raise RuntimeError("touch release anchors changed")
+s=s.replace("pointerOfFinger[f] = -1;", "touchSlots.release(f);")
+# A disconnected input stream must not assign slots to undelivered DOWN events.
+anchor="        int action = e.getActionMasked();\n        synchronized (lock) {\n            if (splashStart != 0)"
+if s.count(anchor)!=1: raise RuntimeError("touch connection anchor changed")
+s=s.replace(anchor,"        int action = e.getActionMasked();\n        synchronized (lock) {\n            if (!connected) return true;\n            if (splashStart != 0)")
+p.write_text(s)
+for name, dest in [("TouchSlots.java","app/src/dev/idroid/panel"),("TouchSlotsTest.java","tests/host")]:
+    p=src/dest/name
+    if p.exists(): raise RuntimeError(f"refuse overwrite {p}")
+    shutil.copyfile(here/name,p)

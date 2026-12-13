@@ -63,4 +63,6 @@ jobs:
           fi
           test -s "$out/gen/dev/idroid/panel/R.java"
           javac --release 8 -Xlint:-options -cp "$jar" -d "$out/classes" $(find app/src "$out/gen" -name "*.java")
+          javac --release 8 -Xlint:-options -d "$out/classes" app/src/dev/idroid/panel/TouchSlots.java tests/host/TouchSlotsTest.java
+          java -cp "$out/classes" dev.idroid.panel.TouchSlotsTest
           bash scripts/test-stability-host.sh
