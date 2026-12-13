@@ -106,6 +106,8 @@ jobs:
           /tmp/display-aspect
           c++ -std=c++20 -O2 -Wall -Wextra -Werror -pthread -fsanitize=undefined -fno-sanitize-recover=all tests/host/dns_family_test.cpp -o /tmp/dns-family
           /tmp/dns-family
+          c++ -std=c++20 -O2 -Wall -Wextra -Werror -fsanitize=undefined -fno-sanitize-recover=all tests/host/network_policy_test.cpp -o /tmp/network-policy
+          /tmp/network-policy
       - name: Compare original and optimized real attribute encoder records
         if: matrix.runner == 'ubuntu-24.04-arm'
         run: |

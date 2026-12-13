@@ -150,3 +150,120 @@ for name,dest in [("DefaultNetworkState.java","app/src/dev/idroid/panel"),("Defa
     p=src/dest/name
     if p.exists(): raise RuntimeError(f"refuse overwrite {p}")
     shutil.copyfile(here/name,p)
+
+
+# Resolve both address families with one bounded Android query for the
+# Network.framework path; do not make a working IPv4 answer wait for a
+# separate IPv6 timeout. Wire record is 20 bytes (tag, 3 zero, address[16]).
+edit("kernel/bsd_net.cpp",[
+    ('''  if (family == AF_INET) resolve4_linux_dns(name, a[5], gp<uint8_t>(a[2]), cap, len);
+  else return Sys::fail(d::ENOTSUP_);
+  return Sys::ok();''',
+     '''#ifdef __ANDROID__
+  // No raw DNS fallback on a phone: preserve Private DNS and VPN policy.
+  return Sys::fail(d::EIO_);
+#else
+  if (family == AF_INET) resolve4_linux_dns(name, a[5], gp<uint8_t>(a[2]), cap, len);
+  else if (family == AF_UNSPEC) {
+    uint8_t addresses[64];
+    size_t bytes = 0;
+    resolve4_linux_dns(name, a[5], addresses, sizeof addresses, &bytes);
+    while (*len + 20 <= cap && *len / 20 < bytes / 4) {
+      auto* record = gp<uint8_t>(a[2]) + *len;
+      memset(record, 0, 20);
+      record[0] = 4;
+      memcpy(record + 4, addresses + (*len / 20) * 4, 4);
+      *len += 20;
+    }
+  } else return Sys::fail(d::ENOTSUP_);
+  return Sys::ok();
+#endif'''),
+    ("Sys resolve6(const uint64_t* a) { return resolve_ip(a, AF_INET6); }",
+     "Sys resolve6(const uint64_t* a) { return resolve_ip(a, AF_INET6); }\nSys resolveall(const uint64_t* a) { return resolve_ip(a, AF_UNSPEC); }"),
+    ('#include "dns_proxy.h"', '#include "dns_proxy.h"\n#include "network_policy.h"'),
+    ('''Sys necp_action(const uint64_t* a) {''',
+     '''bool ipv6_route() {
+  int fd = socket(AF_INET6, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+  if (fd < 0) return false;
+  sockaddr_in6 dst{};
+  dst.sin6_family = AF_INET6;
+  dst.sin6_port = htons(80);
+  const uint8_t address[16] = {0x20, 1, 0x0d, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1};
+  memcpy(&dst.sin6_addr, address, sizeof address);
+  bool ok = connect(fd, reinterpret_cast<sockaddr*>(&dst), sizeof dst) == 0;
+  close(fd);
+  return ok;
+}
+
+Sys necp_action(const uint64_t* a) {'''),
+    ('if (req_index == kInterfaceIndex) iface = {"en0", kInterfaceIndex, 1, 3, 0, 0x1400, 1500};',
+     'if (req_index == kInterfaceIndex) iface = {"en0", kInterfaceIndex, 1, 3, 0, network_policy::interface_flags(ipv4_route(), ipv6_route()), 1500};'),
+    ('''      bool up = ipv4_route();
+      Field result[] = {{7, 4, up ? 0x24u : 0u},''',
+     '''      const uint32_t path_flags = network_policy::result_flags(ipv4_route(), ipv6_route());
+      Field result[] = {{7, 4, path_flags},'''),
+    ('''      if (!e && dst.storage.ss_family == AF_INET &&
+          reinterpret_cast<sockaddr_in*>(dst.ptr())->sin_port == htons(443) &&
+          std::string_view(g_exe_path).ends_with("/com.apple.WebKit.Networking")) {
+        int type;
+        socklen_t length = sizeof type;
+        if (!getsockopt(fd, SOL_SOCKET, SO_TYPE, &type, &length) && type == SOCK_DGRAM)
+          e = d::err(ENETUNREACH);
+      }''',
+     '''      if (!e && std::string_view(g_exe_path).ends_with("/com.apple.WebKit.Networking")) {
+        int type = 0;
+        socklen_t length = sizeof type;
+        if (!getsockopt(fd, SOL_SOCKET, SO_TYPE, &type, &length) &&
+            network_policy::webkit_quic_fallback(g_exe_path, dst.storage, type))
+          e = d::err(ENETUNREACH);
+      }'''),
+])
+edit("kernel/bsd_sysctl.cpp",[
+    ("Sys resolve6(const uint64_t* a);","Sys resolve6(const uint64_t* a);\nSys resolveall(const uint64_t* a);"),
+    ('constexpr int kResolve6Oid = 0x1ffe;', 'constexpr int kResolve6Oid = 0x1ffe;\nconstexpr int kResolveAllOid = 0x1ffd;\nconstexpr char kResolveAllName[] = "net.idroid.resolveall";'),
+    ("if (n == 1 && name[0] == kResolve6Oid) return resolve6(a);",
+     "if (n == 1 && name[0] == kResolve6Oid) return resolve6(a);\n  if (n == 1 && name[0] == kResolveAllOid) return resolveall(a);"),
+    ("if (a[1] == sizeof(kResolve6Name) - 1 && !memcmp(nm, kResolve6Name, a[1])) return resolve6(a);",
+     "if (a[1] == sizeof(kResolve6Name) - 1 && !memcmp(nm, kResolve6Name, a[1])) return resolve6(a);\n  if (a[1] == sizeof(kResolveAllName) - 1 && !memcmp(nm, kResolveAllName, a[1])) return resolveall(a);"),
+])
+edit("guest/dns/idroid-dns.c",[
+    ('int type, const void* addr) {','int type, const void* addr, int error) {'),
+    ('addr ? 0 : -65554','addr ? 0 : error'),
+    ('''    uint32_t addresses[16] = {0};
+    size_t len = sizeof addresses;
+    if (sysctlbyname("net.idroid.resolve4", addresses, &len, (void*)q.host, q.host_len) || len < 4)
+      len = 0;
+    xpc_object_t results = xpc_array_create(NULL, 0);
+    if (q.want_svcb) add_record(results, q.name, 65, NULL);
+    struct in6_addr addresses6[16];
+    size_t len6 = sizeof addresses6;
+    if (sysctlbyname("net.idroid.resolve6", addresses6, &len6, (void*)q.host, q.host_len) ||
+        len6 > sizeof addresses6 || len6 % 16) len6 = 0;
+    if (!len6) add_record(results, q.name, 28, NULL);
+    for (size_t i = 0; i < len6 / 16; ++i) add_record(results, q.name, 28, &addresses6[i]);
+    if (!len) add_record(results, q.name, 1, NULL);
+    for (size_t i = 0; i < len / 4; ++i) add_record(results, q.name, 1, &addresses[i]);''',
+     '''    uint8_t records[32][20];
+    size_t len = sizeof records;
+    int failed = sysctlbyname("net.idroid.resolveall", records, &len, (void*)q.host, q.host_len) ||
+        len > sizeof records || len % 20;
+    if (failed) len = 0;
+    for (size_t i = 0; i < len / 20; ++i)
+      if (records[i][0] != 4 && records[i][0] != 6) { failed = 1; len = 0; break; }
+    xpc_object_t results = xpc_array_create(NULL, 0);
+    if (q.want_svcb) add_record(results, q.name, 65, NULL, -65554);
+    const int missing = failed ? -65562 : -65554; // transient or no such record
+    for (int family = 6; family >= 4; family -= 2) {
+      int found = 0;
+      for (size_t i = 0; i < len / 20; ++i) {
+        if (records[i][0] != family) continue;
+        add_record(results, q.name, family == 6 ? 28 : 1, records[i] + 4, 0);
+        found = 1;
+      }
+      if (!found) add_record(results, q.name, family == 6 ? 28 : 1, NULL, missing);
+    }'''),
+])
+for name,dest in [("network_policy.h","kernel"),("network_policy_test.cpp","tests/host")]:
+    p=src/dest/name
+    if p.exists(): raise RuntimeError(f"refuse overwrite {p}")
+    shutil.copyfile(here/name,p)
