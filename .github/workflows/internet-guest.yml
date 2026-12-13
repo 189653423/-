@@ -1,7 +1,7 @@
 name: Real iOS network execution (no APK)
 on:
   push:
-    branches: [stability-internet-quic]
+    branches: [stability-internet-quic, stability-internet-quic-services]
     paths: ['internet-lab/**', 'staging/**', '.github/workflows/internet-guest.yml']
   workflow_dispatch:
 permissions:
@@ -107,12 +107,37 @@ jobs:
           done
           port=$(cat "$RUNNER_TEMP/fixture-port")
           test -n "$port"
-          timeout 180 scripts/run.sh /usr/local/bin/network "$port" 2>&1 | tee "$RUNNER_TEMP/network.log"
-          grep -q '^done$' "$RUNNER_TEMP/network.log"
-          timeout 180 scripts/run.sh /usr/local/bin/loopdgram 2>&1 | tee "$RUNNER_TEMP/loopdgram.log"
-          grep -q '^done$' "$RUNNER_TEMP/loopdgram.log"
-          timeout 180 scripts/run.sh /usr/local/bin/guest_network 2>&1 | tee "$RUNNER_TEMP/guest-network.log"
-          grep -q '^done$' "$RUNNER_TEMP/guest-network.log"
+          status=0
+          timeout 180 scripts/run.sh /usr/local/bin/network "$port" 2>&1 | tee "$RUNNER_TEMP/network.log" || status=1
+          grep -q '^done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: internet-guest-logs
+          path: |
+            ${{ runner.temp }}/*network.log
+            ${{ runner.temp }}/loopdgram.log
+          if-no-files-found: warn
+ "$RUNNER_TEMP/network.log" || status=1
+          timeout 180 scripts/run.sh /usr/local/bin/loopdgram 2>&1 | tee "$RUNNER_TEMP/loopdgram.log" || status=1
+          grep -q '^done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: internet-guest-logs
+          path: ${{ runner.temp }}/*network.log
+          if-no-files-found: warn
+ "$RUNNER_TEMP/loopdgram.log" || status=1
+          timeout 180 scripts/run.sh /usr/local/bin/guest_network 2>&1 | tee "$RUNNER_TEMP/guest-network.log" || status=1
+          grep -q '^done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: internet-guest-logs
+          path: ${{ runner.temp }}/*network.log
+          if-no-files-found: warn
+ "$RUNNER_TEMP/guest-network.log" || status=1
+          exit "$status"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
