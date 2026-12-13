@@ -6,6 +6,8 @@
 #include <cstring>
 #include <fcntl.h>
 #include <sched.h>
+#include <cerrno>
+#include <sys/resource.h>
 #include <time.h>
 #include <unistd.h>
 #include <algorithm>
@@ -15,6 +17,23 @@ struct Basic {
  int32_t cpu_usage,policy,run_state,flags,suspend_count,sleep_time;
 };
 static_assert(sizeof(Basic)==40);
+struct Timeshare { int32_t max_priority,base_priority,cur_priority,depressed,depress_priority; };
+static_assert(sizeof(Timeshare)==20);
+// Darwin's conventional user base priority is 31; Linux nice is -20..19.
+// The conversion preserves relative priority and reads the actual host thread.
+// Linux CFS does not expose XNU's dynamic boosts or depression state.
+inline int read_timeshare(int tid,Timeshare& out){
+ if(tid<=0)return 4;
+ int policy=sched_getscheduler(tid);
+ if(policy<0)return 5;
+ if(policy!=SCHED_OTHER&&policy!=SCHED_BATCH&&policy!=SCHED_IDLE)return 28;
+ errno=0;int nice=getpriority(PRIO_PROCESS,static_cast<id_t>(tid));
+ if(errno)return 5;
+ if(nice<-20||nice>19)return 5;
+ int priority=31-nice;
+ out={51,priority,priority,0,-1};
+ return 0;
+}
 // Linux task accounting supplies real per-thread times. cpu_usage is
 // the measured lifetime mean (XNU uses a decaying recent average).
 inline bool read_basic(int tid,int suspends,Basic& out){

@@ -180,6 +180,22 @@ inline void clear_unallocated_stats(uint8_t* p,const FlowRequest& r){
  const uint64_t address=0;
  for(unsigned i=0;i<r.count;++i)memcpy(p+36+i*24+16,&address,8);
 }
+// Source selection is real host routing, without sending packets.
+// It detects a changed default source even when the path flags stay equal.
+struct DefaultPaths {
+ std::array<uint8_t,16> v4{};
+ std::array<uint8_t,28> v6{};
+ bool operator==(const DefaultPaths&)const=default;
+};
+inline DefaultPaths default_paths(){
+ DefaultPaths p;
+ p.v4={16,2,0,9,192,0,2,1};
+ p.v6={28,30,0,9,0,0,0,0,0x20,1,0x0d,0xb8};
+ p.v6[23]=1;
+ if(network_source::select(4,p.v4.data(),p.v4.size()))p.v4={};
+ if(network_source::select(4,p.v6.data(),p.v6.size()))p.v6={};
+ return p;
+}
 struct Binding{Id id;uint64_t socket;int hint;Bytes observed;};
 struct Flow{Id id;Bytes last;bool unread=true;FlowRequest request;};
 struct Client{Id id;Bytes parameters;std::vector<Flow> flows;Bytes last;bool unread=true;};
@@ -189,6 +205,9 @@ class Registry{
  std::atomic<bool> active{false};
  std::vector<Session> sessions;
  std::vector<Binding> bindings;
+ DefaultPaths paths{};
+ bool paths_known=false;
+ size_t binding_cursor=0;
  static constexpr size_t max_sessions=64,max_clients=512,max_flows=64,max_bindings=2048;
  Session* session(uint64_t k){
   for(auto& s:sessions)if(s.key==k)return &s;
@@ -298,14 +317,15 @@ public:
   uint64_t key=cookie(fd);
   std::lock_guard<std::mutex> guard(lock);prune();
   if(!key||sessions.size()>=max_sessions){close(fd);errno=key?ENOSPC:ENOTSUP;return -1;}
+  if(sessions.empty()){paths_known=false;binding_cursor=0;}
   sessions.push_back({key,fd,{}});active.store(true,std::memory_order_release);return fd;
  }
  // Called with the process fork lock held, so no child inherits a half-
  // mutated vector. Darwin observers/claim and cross-process sharing are
  // deliberately unsupported in this candidate.
  void before_fork(){lock.lock();}
- void after_fork(bool child){if(child){sessions.clear();bindings.clear();active.store(false,std::memory_order_release);}lock.unlock();}
- void reset(){std::lock_guard<std::mutex> guard(lock);sessions.clear();bindings.clear();active.store(false,std::memory_order_release);}
+ void after_fork(bool child){if(child){sessions.clear();bindings.clear();paths_known=false;binding_cursor=0;active.store(false,std::memory_order_release);}lock.unlock();}
+ void reset(){std::lock_guard<std::mutex> guard(lock);sessions.clear();bindings.clear();paths_known=false;binding_cursor=0;active.store(false,std::memory_order_release);}
  bool is_session(int fd){if(!active.load(std::memory_order_acquire))return false;std::lock_guard<std::mutex> guard(lock);return session(cookie(fd))!=nullptr;}
  uint64_t close_key(int fd){
   if(!active.load(std::memory_order_acquire))return 0;
@@ -401,6 +421,32 @@ public:
    Bytes current;append_flow(current,b);
    if(current!=b.observed){b.observed=std::move(current);changed_id(b.id);}
    return;
+  }
+ }
+ // Check default source changes and a bounded round-robin subset of
+ // real bound sockets, including changes without a guest syscall hook.
+ // This is a BSD path change notification, not Skywalk migration.
+ void tick(){
+  if(!active.load(std::memory_order_acquire))return;
+  auto current=default_paths();
+  std::lock_guard<std::mutex> guard(lock);
+  if(sessions.empty())return;
+  if(paths_known&&current!=paths){
+   for(auto& owner:sessions){
+    bool any=false;
+    for(auto& c:owner.clients){
+     c.unread=true;for(auto& f:c.flows)f.unread=true;any=true;
+    }
+    if(any){int fd=pin(owner.key,owner.hint);if(fd>=0){notify(fd);close(fd);}}
+   }
+  }
+  paths=current;paths_known=true;
+  const size_t count=std::min<size_t>(16,bindings.size());
+  for(size_t i=0;i<count;++i){
+   if(binding_cursor>=bindings.size())binding_cursor=0;
+   auto& b=bindings[binding_cursor++];
+   Bytes observed;append_flow(observed,b);
+   if(observed!=b.observed){b.observed=std::move(observed);changed_id(b.id);}
   }
  }
  int result(int fd,const Id& requested,Bytes base,uint8_t* out,size_t cap,size_t& n,bool updated,bool final=false){

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "../../kernel/necp_state.h"
+#include "../../kernel/necp_interface.h"
 #include <arpa/inet.h>
 #include <poll.h>
 #include <sys/wait.h>
@@ -57,7 +58,43 @@ static void check_flow_request(){
  puts("PASS: native socket flow override address/protocol, optional unallocated Skywalk stats and validation");
 }
 
+static void check_interface(){
+ auto d=idroid::necp_interface::build(1,htonl(0x7f000001),htonl(0xff000000),false,false);
+ assert(!strcmp(d.name,"lo0")&&d.index==1&&d.type==1&&d.mtu==16384);
+ assert(d.netmask==htonl(0xff000000)&&!(d.flags&0x100)&&d.flags&0x80);
+ d=idroid::necp_interface::build(4,htonl(0xc0000202),htonl(0xffffff00),true,true);
+ assert(d.index==4&&d.type==2&&d.mtu==1500&&d.broadcast==htonl(0xc00002ff));
+ assert((d.flags&0x3180)==0x3180&&d.v4_signature.length==0&&d.tso4==0);
+ assert(!idroid::necp_interface::build(99,0,0,false,false).index);
+ puts("PASS: actual Darwin NECP interface ABI and guest topology fields");
+}
+static void check_tick(){
+ Registry reg;int s=reg.open(0);assert(s>=0);
+ Id id{};id[0]=7;uint8_t params[]={11,1,0,0,0,17};assert(!reg.add(s,id,params,sizeof params));
+ int a=socket(AF_INET,SOCK_DGRAM,0),b=socket(AF_INET,SOCK_DGRAM,0);assert(a>=0&&b>=0);
+ sockaddr_in dst{};dst.sin_family=AF_INET;dst.sin_addr.s_addr=htonl(INADDR_LOOPBACK);
+ socklen_t len=sizeof dst;assert(!bind(b,reinterpret_cast<sockaddr*>(&dst),len));
+ assert(!getsockname(b,reinterpret_cast<sockaddr*>(&dst),&len));
+ assert(!connect(a,reinterpret_cast<sockaddr*>(&dst),len)&&!reg.associate(a,id));
+ Bytes base;word(base,7,0x24);uint8_t out[512];size_t n=0;
+ assert(!reg.result(s,id,base,out,sizeof out,n,false)&&n>30);
+ reg.tick();pollfd ready{s,POLLIN,0};assert(poll(&ready,1,0)==0);
+ // A real host disconnect without socket_changed(): the periodic scan
+ // must discover it, notify once and remove the assigned endpoint.
+ sockaddr disconnect{};disconnect.sa_family=AF_UNSPEC;
+ assert(!connect(a,&disconnect,sizeof disconnect));
+ reg.tick();assert(poll(&ready,1,0)==1);
+ assert(!reg.result(s,id,base,out,sizeof out,n,true)&&n==30);
+ reg.tick();assert(poll(&ready,1,0)==0);
+ assert(!connect(a,reinterpret_cast<sockaddr*>(&dst),len));
+ reg.tick();assert(poll(&ready,1,0)==1);
+ assert(!reg.result(s,id,base,out,sizeof out,n,true)&&n>30);
+ close(a);close(b);close(s);
+ puts("PASS: periodic real UDP path disconnect/reconnect notifications");
+}
 int main(){
+ check_interface();
+ check_tick();
  check_path();
  check_flow_request();
  Registry reg;uint8_t params[]={11,2,0,0,0,17,0};
