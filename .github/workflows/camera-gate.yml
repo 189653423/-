@@ -119,7 +119,7 @@ jobs:
           scripts/build.sh
           test -s build/android/ikernel
           cc="$ANDROID_NDK/toolchains/llvm/prebuilt/$(ls "$ANDROID_NDK/toolchains/llvm/prebuilt" | head -1)/bin/aarch64-linux-android29-clang"
-          "$cc" -O2 -Wall -Wextra -shared -fPIC -o /tmp/libidroidpanel.so app/jni/display.c -landroid -llog -ldl
+          "$cc" -O2 -Wall -Wextra -shared -fPIC -o /tmp/libidroidpanel.so app/jni/display.c -landroid -lnativewindow -llog -ldl
           test -s /tmp/libidroidpanel.so
 
   guest-camera:
