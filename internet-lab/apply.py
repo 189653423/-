@@ -663,3 +663,456 @@ edit("kernel/bsd_sysctl.cpp",[
       return copy_out(a[2], &resolver_oid, sizeof resolver_oid) ? Sys::ok() : Sys::fail(d::EFAULT_);
     }'''),
 ])
+
+
+# Map real Darwin socket option values to host values, not advisory success.
+# TCP keepalive/low-water options are used by long-lived HTTPS connections.
+# Datagram traffic class and hop limit are used by QUIC stacks. This does
+# not implement NECP flow migration or declare HTTP/3 supported.
+edit("kernel/bsd_net.cpp",[
+    ('#include "network_source.h"', '#include "network_source.h"\n#include "network_options.h"'),
+    ('''  } else if (level == IPPROTO_IP && opt == 3) {
+    opt = IP_TOS;
+  } else if (level == IPPROTO_TCP && opt == 1) {
+    opt = TCP_NODELAY;
+  } else if (level == IPPROTO_IPV6 && opt == 27) {
+    opt = IPV6_V6ONLY;
+  } else if (!out_if) {''',
+     '''  } else if (int mapped = network_options::translate(level, opt); mapped >= 0) {
+    opt = mapped;
+  } else if (!out_if) {'''),
+    ('''      case 8: opt = SO_KEEPALIVE; break;
+      case 0x20: opt = SO_BROADCAST; break;''',
+     '''      case 8: opt = SO_KEEPALIVE; break;
+      case 0x10: opt = SO_DONTROUTE; break;
+      case 0x20: opt = SO_BROADCAST; break;
+      case 0x100: opt = SO_OOBINLINE; break;
+      case 0x1080: opt = SO_LINGER; break;'''),
+])
+for name,dest in [("network_options.h","kernel"),("network_options_test.cpp","tests/host")]:
+    p=src/dest/name
+    if p.exists(): raise RuntimeError(f"refuse overwrite {p}")
+    shutil.copyfile(here/name,p)
+
+
+# Preserve the existing SCM_RIGHTS validation and torch descriptor guard.
+# Also translate the actual IPv4/IPv6 packet metadata used for ECN and
+# hop limits. Darwin receives IPv4 TOS/TTL as bytes, Linux TTL as int.
+edit("kernel/bsd_net.cpp",[
+    ('#include "network_options.h"', '#include "network_options.h"\n#include "network_cmsg.h"'),
+    ('''  std::vector<int> fds;
+  fds.reserve(kMaxPassedFds);
+  for (uint32_t at = 0; at + kDarwinCmsgHeader <= len;) {''',
+     '''  std::vector<int> fds;
+  fds.reserve(kMaxPassedFds);
+  if (len > 65536) return d::EINVAL_;
+  for (uint32_t at = 0; at + kDarwinCmsgHeader <= len;) {'''),
+    ('''    if (level != kDarwinSolSocket || type != SCM_RIGHTS) return d::ENOTSUP_;
+    uint32_t count = (clen - kDarwinCmsgHeader) / 4;''',
+     '''    if (level != kDarwinSolSocket || type != SCM_RIGHTS) {
+      auto packet = network_cmsg::outgoing(level, type, p + at + kDarwinCmsgHeader,
+                                           clen - kDarwinCmsgHeader);
+      if (!packet.valid) return d::ENOTSUP_;
+      network_cmsg::append_native(out, packet.level, packet.type, &packet.value, sizeof packet.value);
+      at += darwin_cmsg_align(clen);
+      continue;
+    }
+    if ((clen - kDarwinCmsgHeader) % sizeof(int)) return d::EINVAL_;
+    uint32_t count = (clen - kDarwinCmsgHeader) / 4;'''),
+    ('''  out.assign(CMSG_SPACE(fds.size() * sizeof(int)), 0);
+  auto* c = reinterpret_cast<cmsghdr*>(out.data());
+  c->cmsg_len = CMSG_LEN(fds.size() * sizeof(int));
+  c->cmsg_level = SOL_SOCKET;
+  c->cmsg_type = SCM_RIGHTS;
+  memcpy(CMSG_DATA(c), fds.data(), fds.size() * sizeof(int));''',
+     '''  network_cmsg::append_native(out, SOL_SOCKET, SCM_RIGHTS, fds.data(), fds.size() * sizeof(int));'''),
+    ('''    if (c->cmsg_level != SOL_SOCKET || c->cmsg_type != SCM_RIGHTS) continue;
+    size_t n = (c->cmsg_len - CMSG_LEN(0)) / sizeof(int);''',
+     '''    if (c->cmsg_len < CMSG_LEN(0)) { *truncated = true; break; }
+    if (c->cmsg_level != SOL_SOCKET || c->cmsg_type != SCM_RIGHTS) {
+      auto packet = network_cmsg::incoming(c->cmsg_level, c->cmsg_type, CMSG_DATA(c),
+                                           c->cmsg_len - CMSG_LEN(0));
+      if (packet.valid) network_cmsg::append_guest(dst, room, at, packet, truncated);
+      continue;
+    }
+    size_t n = (c->cmsg_len - CMSG_LEN(0)) / sizeof(int);'''),
+    ('''    uint32_t fds = std::min(kMaxPassedFds, control_room / 4);
+    control.assign(CMSG_SPACE(fds * sizeof(int)), 0);''',
+     '''    uint32_t fds = std::min(kMaxPassedFds, control_room / 4);
+    // Enough native alignment overhead for the supported small packet
+    // controls, plus the old maximum rights buffer; still bounded.
+    control.assign(CMSG_SPACE(fds * sizeof(int)) + 4 * CMSG_SPACE(sizeof(int)), 0);'''),
+])
+for name,dest in [("network_cmsg.h","kernel"),("network_cmsg_test.cpp","tests/host")]:
+    p=src/dest/name
+    if p.exists(): raise RuntimeError(f"refuse overwrite {p}")
+    shutil.copyfile(here/name,p)
+
+
+# Experimental stateful NECP candidate. Do not remove the production QUIC
+# fallback: no async migration, policy observer or Nexus is implemented.
+edit("kernel/bsd_net.cpp",[
+    ('#include "network_cmsg.h"', '#include "network_cmsg.h"\n#include "necp_state.h"'),
+    ('constexpr uint32_t kInterfaceIndex = 4;', 'necp_state::Registry g_necp;\nconstexpr uint32_t kInterfaceIndex = 4;'),
+    ('''  const bool out_if = get && level == IPPROTO_IP && opt == kIpOutIf;''',
+     '''  if (level == 0xffff && opt == 0x1111 && (domain == AF_INET || domain == AF_INET6)) {
+    necp_state::Id id{};
+    if (get) {
+      if (!vm::range_in_guest(a[4], 4)) return Sys::fail(d::EFAULT_);
+      auto* n = gp<uint32_t>(a[4]);
+      if (*n < id.size()) return Sys::fail(d::EINVAL_);
+      if (!vm::range_in_guest(a[3], id.size())) return Sys::fail(d::EFAULT_);
+      id = g_necp.association(fd);memcpy(gp<void>(a[3]),id.data(),id.size());*n=id.size();
+      return Sys::ok();
+    }
+    if (a[4] != id.size()) return Sys::fail(d::EINVAL_);
+    if (!vm::range_in_guest(a[3], id.size())) return Sys::fail(d::EFAULT_);
+    memcpy(id.data(),gp<void>(a[3]),id.size());
+    int error=g_necp.associate(fd,id);return error?Sys::fail(d::err(error)):Sys::ok();
+  }
+  const bool out_if = get && level == IPPROTO_IP && opt == kIpOutIf;'''),
+    ('''  if (fcntl(static_cast<int>(a[0]), F_GETFD) < 0) return Sys::fail(d::EBADF_);
+  auto* id = gp<uint8_t>(a[2]);''',
+     '''  int fd=static_cast<int>(a[0]);
+  if (!g_necp.is_session(fd)) return Sys::fail(d::EBADF_);
+  auto* id = gp<uint8_t>(a[2]);'''),
+    ('''  switch (a[1]) {
+    case 1:  // ADD
+      if (!fill_random(id, 16)) return Sys::fail(d::EIO_);
+      id[9] &= ~1;
+      return Sys::ok();
+    case 2: case 18: return Sys::ok();
+    case 4: case 16: case 26: {
+      static constexpr uint8_t empty[16]{};
+      if (!memcmp(id, empty, 16)) return Sys::fail(d::ENOENT_);''',
+     '''  necp_state::Id uuid{};
+  memcpy(uuid.data(),id,16);
+  switch (a[1]) {
+    case 1: { // ADD
+      if (!fill_random(uuid.data(),16)) return Sys::fail(d::EIO_);
+      uuid[9] &= ~1;
+      int e=g_necp.add(fd,uuid,buf,size);
+      if(e)return Sys::fail(d::err(e));
+      memcpy(id,uuid.data(),16);return Sys::ok();
+    }
+    case 2: case 18: {
+      int e=g_necp.remove(fd,uuid,a[1]==18);
+      return e?Sys::fail(d::err(e)):Sys::ok();
+    }
+    case 3: {
+      size_t n=0;int e=g_necp.copy_parameters(fd,uuid,buf,size,n);
+      return e?Sys::fail(d::err(e)):Sys::ok(n);
+    }
+    case 4: case 16: case 26: {'''),
+    ('''      if (size < sizeof result) return Sys::fail(d::ERANGE_);
+      memcpy(buf, result, sizeof result);
+      return Sys::ok(sizeof result);
+    }
+    case 17:  // ADD_FLOW
+      if (size < 36) return Sys::fail(d::EINVAL_);
+      if (!fill_random(buf + 16, 16)) return Sys::fail(d::EIO_);
+      buf[25] |= 1;
+      return Sys::ok();''',
+     '''      necp_state::Bytes base(reinterpret_cast<uint8_t*>(result),reinterpret_cast<uint8_t*>(result)+sizeof result);
+      size_t n=0;int e=g_necp.result(fd,uuid,std::move(base),buf,size,n,a[1]!=4);
+      return e?Sys::fail(d::err(e)):Sys::ok(n);
+    }
+    case 17: { // ADD_FLOW
+      if (size < 36 || size > 4096) return Sys::fail(d::EINVAL_);
+      necp_state::FlowRequest request;
+      int parsed=necp_state::parse_flow_request(buf,size,request);
+      if(parsed){
+        ILOG(kMissing,"NECP ADD_FLOW rejected flags=%#x stats=%u size=%zu error=%d",unsigned(request.flags),unsigned(request.count),size,parsed);
+        return Sys::fail(d::err(parsed));
+      }
+      necp_state::Id flow{};
+      if(!fill_random(flow.data(),16))return Sys::fail(d::EIO_);
+      flow[9]|=1;int e=g_necp.add_flow(fd,uuid,flow,request);
+      if(e)return Sys::fail(d::err(e));
+      necp_state::clear_unallocated_stats(buf,request);
+      memcpy(buf+16,flow.data(),16);return Sys::ok();
+    }'''),
+    ('''void net_fd_closed(int fd) { set_inert_ctl(fd, false); }''',
+     '''void net_fd_closed(int fd) { set_inert_ctl(fd, false); }
+void net_necp_before_fork() { g_necp.before_fork(); }
+void net_necp_after_fork(bool child) { g_necp.after_fork(child); }
+void net_necp_reset() { g_necp.reset(); }
+uint64_t net_necp_close_key(int fd) { return g_necp.close_key(fd); }
+void net_necp_closed(uint64_t key) { g_necp.closed(key); }'''),
+    ('case B_necp_open: *out = host(eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK)); return true;',
+     'case B_necp_open: *out = host(g_necp.open(a[0])); return true;'),
+])
+edit("kernel/proc.cpp",[
+    ('namespace idroid::proc {','namespace idroid::trap { void net_necp_before_fork(); void net_necp_after_fork(bool); }\nnamespace idroid::proc {'),
+    ('  pid_t child = ::fork();','  trap::net_necp_before_fork();\n  pid_t child = ::fork();'),
+    ('  const int saved_errno = errno;\n  hostlink::torch_after_fork','  const int saved_errno = errno;\n  trap::net_necp_after_fork(child == 0);\n  hostlink::torch_after_fork'),
+])
+edit("kernel/bsd.cpp",[
+    ('void net_fd_closed(int fd);','void net_fd_closed(int fd);\nvoid net_necp_reset();\nuint64_t net_necp_close_key(int fd);\nvoid net_necp_closed(uint64_t key);'),
+    ('void reset_sync_after_fork() {','void reset_sync_after_fork() {\n  net_necp_reset();'),
+    ('      Sys r = host(close(fd));\n      net_lo_closed(lo);','      uint64_t necp = net_necp_close_key(fd);\n      Sys r = host(close(fd));\n      net_necp_closed(necp);\n      net_lo_closed(lo);'),
+    ('      Sys r = host(dup2(from, to));\n      net_lo_closed(lo);','      uint64_t necp = from == to ? 0 : net_necp_close_key(to);\n      Sys r = host(dup2(from, to));\n      net_necp_closed(necp);\n      net_lo_closed(lo);'),
+    ('      Sys r = host(dup3(from, to, (flags & d::O_CLOEXEC_) ? O_CLOEXEC : 0));\n      net_lo_closed(lo);','      uint64_t necp = net_necp_close_key(to);\n      Sys r = host(dup3(from, to, (flags & d::O_CLOEXEC_) ? O_CLOEXEC : 0));\n      net_necp_closed(necp);\n      net_lo_closed(lo);'),
+])
+for name,dest in [("necp_state.h","kernel"),("necp_state_test.cpp","tests/host")]:
+    p=src/dest/name
+    if p.exists(): raise RuntimeError(f"refuse overwrite {p}")
+    shutil.copyfile(here/name,p)
+
+
+# NECP completion notification and wildcard copy are required by the
+# Network.framework dispatch source. Only report real endpoint changes.
+edit("kernel/bsd_net.cpp",[
+    ('''  if (!result.err || result.err == d::EINPROGRESS_) kevent::socket_connecting(fd);
+  return result;''',
+     '''  if (!result.err || result.err == d::EINPROGRESS_) kevent::socket_connecting(fd);
+  if (!result.err) g_necp.socket_changed(fd);
+  return result;'''),
+    ('''      if (getsockopt(fd, level, opt, &value, len) < 0) return Sys::fail(d::err(errno));
+      if (value) value = d::err(value);''',
+     '''      if (getsockopt(fd, level, opt, &value, len) < 0) return Sys::fail(d::err(errno));
+      g_necp.socket_changed(fd);
+      if (value) value = d::err(value);'''),
+    ('''  if (a[3] != 16) return Sys::fail(d::EINVAL_);
+  necp_state::Id uuid{};
+  memcpy(uuid.data(),id,16);''',
+     '''  const bool copy_result = a[1] == 4 || a[1] == 16 || a[1] == 26;
+  if (a[3] != 16 && !(copy_result && !a[2] && !a[3])) return Sys::fail(d::EINVAL_);
+  if (a[3] && !a[2]) return Sys::fail(d::EFAULT_);
+  necp_state::Id uuid{};
+  if (a[3]) memcpy(uuid.data(),id,16);'''),
+    ('g_necp.result(fd,uuid,std::move(base),buf,size,n,a[1]!=4)',
+     'g_necp.result(fd,uuid,std::move(base),buf,size,n,a[1]!=4,a[1]==26)'),
+    ('void net_necp_reset() { g_necp.reset(); }',
+     'void net_necp_reset() { g_necp.reset(); }\nvoid net_necp_socket_changed(int fd) { g_necp.socket_changed(fd); }'),
+])
+edit("kernel/kevent.cpp",[
+    ('namespace idroid::kevent {',
+     'namespace idroid::trap { void net_necp_socket_changed(int); }\nnamespace idroid::kevent {'),
+    ('''        if (k.kev.filter == EVFILT_SOCK) {
+          if (!k.sock_connected) {''',
+     '''        if (k.kev.filter == EVFILT_SOCK) {
+          trap::net_necp_socket_changed(fd);
+          if (!k.sock_connected) {'''),
+])
+
+
+# Endpoint-aware NECP path selection: actual loopback uses lo0, not en0.
+# Keep the old WebKit UDP/443 fail-fast on the production branch.
+edit("kernel/bsd_net.cpp",[
+    ('''    else if (req_index == 1) iface = {"lo0", 1, 1, 1, 0, 0, 16384};''',
+     '''    else if (req_index == 1) iface = {"lo0", 1, 1, 1, 0, network_policy::interface_flags(true, true), 16384};'''),
+    ('''      if ((ep.srcif && ep.srcif != kInterfaceIndex) || a[5]) { *out = Sys::fail(d::ENOTSUP_); return true; }''',
+     '''      if ((ep.srcif && ep.srcif != kInterfaceIndex && ep.srcif != 1) || a[5]) { *out = Sys::fail(d::ENOTSUP_); return true; }'''),
+    ('''      int e = dst.read(ep.dst, ep.dst_len);
+      // WebKit retries QUIC path migration indefinitely''',
+     '''      int e = dst.read(ep.dst, ep.dst_len);
+      if (!e && ep.srcif == 1 && !loopback(dst.storage)) e = d::err(ENETUNREACH);
+      // WebKit retries QUIC path migration indefinitely'''),
+])
+
+
+# Darwin SO_NREAD is a read-only query: stream bytes, or the next
+# datagram's payload length. Linux FIONREAD has those same semantics.
+# Do not consume a byte, peek with a guessed buffer, or fabricate readiness.
+edit("kernel/bsd_net.cpp",[
+    ('''  const bool out_if = get && level == IPPROTO_IP && opt == kIpOutIf;''',
+     '''  if (level == 0xffff && opt == 0x1020) {
+    if (!get) return Sys::fail(d::ENOPROTOOPT_);
+    if (!vm::range_in_guest(a[4], sizeof(uint32_t))) return Sys::fail(d::EFAULT_);
+    auto* n = gp<uint32_t>(a[4]);
+    if (*n < sizeof(int)) return Sys::fail(d::EINVAL_);
+    if (!vm::range_in_guest(a[3], sizeof(int))) return Sys::fail(d::EFAULT_);
+    int count = 0;
+    if (network_options::readable_bytes(fd, count) < 0) return Sys::fail(d::err(errno));
+    memcpy(gp<void>(a[3]), &count, sizeof count);
+    *n = sizeof count;
+    return Sys::ok();
+  }
+  const bool out_if = get && level == IPPROTO_IP && opt == kIpOutIf;'''),
+    ('''      if (!getpeername(fd, reinterpret_cast<sockaddr*>(&peer), &size)) value = kInterfaceIndex;''',
+     '''      if (!getpeername(fd, reinterpret_cast<sockaddr*>(&peer), &size)) value = loopback(peer) ? 1 : kInterfaceIndex;'''),
+])
+
+
+# IP_OUT_IF is the actual selected guest interface; the inherited HTTP
+# fixture connects to 127.0.0.1 and must expect lo0, not the default en0.
+# Keep the assertion and the subsequent HTTP response check mandatory.
+edit("tests/guest/network.c",[
+    ('''  if (getsockopt(fd, IPPROTO_IP, ip_out_if, &index, &len) || len != sizeof index || index != 4) return 1;''',
+     '''  unsigned loop_index = if_nametoindex("lo0");
+  if (!loop_index || getsockopt(fd, IPPROTO_IP, ip_out_if, &index, &len) ||
+      len != sizeof index || index != (int)loop_index) {
+    fprintf(stderr, "loopback IP_OUT_IF: actual=%d expected=%u\\n", index, loop_index);
+    return 1;
+  }'''),
+])
+
+
+# Fresh TCP sockets on Linux poll as HUP before connect/listen. Darwin's
+# read filter must not deliver that as EOF to Network.framework. Arm once
+# connect/listen actually starts, preserving real EOF after connection.
+shutil.copyfile(here/"tcp_readiness.h",src/"kernel/tcp_readiness.h")
+shutil.copyfile(here/"tcp_readiness_test.cpp",src/"tests/host/tcp_readiness_test.cpp")
+edit("kernel/kevent.cpp",[
+    ('#include <sys/socket.h>', '#include <sys/socket.h>\n#include "tcp_readiness.h"'),
+    ('''  if (k.in_epoll || !epoll_events(k)) return;
+  k.in_epoll = true;''',
+     '''  if (k.in_epoll || !epoll_events(k)) return;
+  int fd = static_cast<int>(k.kev.ident);
+  if (k.kev.filter == EVFILT_READ &&
+      tcp_readiness::fresh(fd, is_sock_connecting(fd))) return;
+  k.in_epoll = true;'''),
+    ('''    if (k.used && !k.dying && k.kev.ident == uint64_t(fd) && k.kev.filter == EVFILT_SOCK) epoll_arm(i);''',
+     '''    if (k.used && !k.dying && k.kev.ident == uint64_t(fd) &&
+        (k.kev.filter == EVFILT_SOCK || k.kev.filter == EVFILT_READ)) epoll_arm(i);'''),
+    ('''void fd_replaced(int fd) {''',
+     '''void socket_listening(int fd) {
+  KevHold h;
+  for (int i = 0; i < g_knote_end; ++i) {
+    auto& k = g_knotes[i];
+    if (k.used && !k.dying && k.kev.ident == uint64_t(fd) &&
+        k.kev.filter == EVFILT_READ) epoll_arm(i);
+  }
+}
+
+void fd_replaced(int fd) {'''),
+])
+edit("kernel/kevent.h",[
+    ('void socket_connecting(int fd);', 'void socket_connecting(int fd);\nvoid socket_listening(int fd);'),
+])
+edit("kernel/bsd_net.cpp",[
+    ('''    case B_listen: *out = listen_socket(fd, static_cast<int>(a[1])); return true;''',
+     '''    case B_listen:
+      *out = listen_socket(fd, static_cast<int>(a[1]));
+      if (!out->err) kevent::socket_listening(fd);
+      return true;'''),
+])
+edit("tests/guest/network.c",[
+    ('''  int kq = kqueue();
+  struct kevent64_s ev = {.ident = fd, .filter = sock_filter, .flags = EV_ADD | EV_ONESHOT,''',
+     '''  int kq = kqueue();
+  struct kevent64_s read_before = {.ident = fd, .filter = EVFILT_READ, .flags = EV_ADD};
+  struct kevent64_s early;
+  struct timespec quiet = {0, 100000000};
+  if (kevent64(kq, &read_before, 1, &early, 1, 0, &quiet) != 0) {
+    fprintf(stderr, "fresh TCP incorrectly readable before connect\\n");
+    return 1;
+  }
+  struct kevent64_s ev = {.ident = fd, .filter = sock_filter, .flags = EV_ADD | EV_ONESHOT,'''),
+])
+
+
+# Mach THREAD_IDENTIFIER_INFO / THREAD_BASIC_INFO for real guest pthreads.
+# Publish the new thread's identity before bsdthread_create returns; a
+# concurrent thread_info immediately after pthread_create must see it.
+shutil.copyfile(here/"thread_accounting.h",src/"kernel/thread_accounting.h")
+edit("kernel/threads.h",[
+    ('uint32_t tsd_offset;', 'uint32_t tsd_offset;\n  uint64_t dispatch_queue_offset;'),
+    ('void spawn(const GuestRegs& r, uint32_t thread_port);','int spawn(const GuestRegs& r, uint32_t thread_port);'),
+])
+edit("kernel/bsd.cpp",[
+    ('''        memcpy(&threads::g_reg.tsd_offset, data + 24, 4);''',
+     '''        memcpy(&threads::g_reg.tsd_offset, data + 24, 4);
+        uint64_t dispatch_offset = 0;
+        memcpy(&dispatch_offset, data + 8, 8);
+        const uint64_t tsd_offset = threads::g_reg.tsd_offset;
+        const uint64_t pthsize = threads::g_reg.pthread_size;
+        threads::g_reg.dispatch_queue_offset = tsd_offset <= pthsize &&
+            pthsize - tsd_offset >= sizeof(uint64_t) &&
+            dispatch_offset <= pthsize - tsd_offset - sizeof(uint64_t) ? dispatch_offset : 0;'''),
+])
+edit("kernel/threads.cpp",[
+    ('#include <new>', '#include <new>\n#include <memory>'),
+    ('  Worker* worker = nullptr;\n};','  Worker* worker = nullptr;\n  std::shared_ptr<std::atomic<int>> ready{};\n};'),
+    ('''  th->thread_port = s.port;
+  ILOG(kTrap, "  thread port %#x is host tid %d", s.port, th->host_tid);''',
+     '''  if (s.worker) __atomic_store_n(&th->thread_port,s.port,__ATOMIC_RELEASE);
+  ILOG(kTrap, "  thread port %#x is host tid %d", s.port, th->host_tid);'''),
+    ('''  th->tsd = s.regs.x18;
+  set_port_slot(s.regs);
+  idroid_enter_guest_regs(&s.regs.x[0]);''',
+     '''  __atomic_store_n(&th->tsd,s.regs.x18,__ATOMIC_RELEASE);
+  set_port_slot(s.regs);
+  __atomic_store_n(&th->thread_port,s.port,__ATOMIC_RELEASE);
+  if(s.ready){
+    s.ready->store(1,std::memory_order_release);
+    futex(s.ready.get(),FUTEX_WAKE_PRIVATE,1);
+    s.ready.reset();
+  }
+  idroid_enter_guest_regs(&s.regs.x[0]);'''),
+    ('''void spawn(const GuestRegs& r, uint32_t port) {
+  auto* s = new Start{r, port};''',
+     '''int spawn(const GuestRegs& r, uint32_t port) {
+  auto ready = std::make_shared<std::atomic<int>>(0);
+  auto* s = new Start{r, port};
+  s->ready = ready;'''),
+    ('''  create_host_thread(&t, &attr, host_thread_main, s);
+  pthread_attr_destroy(&attr);
+}''',
+     '''  int error=create_host_thread(&t, &attr, host_thread_main, s);
+  pthread_attr_destroy(&attr);
+  if(error){delete s;return error;}
+  while(!ready->load(std::memory_order_acquire)) futex(ready.get(),FUTEX_WAIT_PRIVATE,0);
+  return 0;
+}'''),
+    ('''  spawn(r, port);
+  ILOG(kTrap, "  bsdthread_create:''',
+     '''  int error=spawn(r, port);
+  if(error){
+    *reinterpret_cast<uint32_t*>(r.x18 + g_reg.mach_thread_self_offset)=0;
+    ipc::kobject_destroy(port);
+    ipc::port_deallocate(port);
+    return trap::Sys::fail(darwin::err(error));
+  }
+  ILOG(kTrap, "  bsdthread_create:'''),
+])
+edit("kernel/signals.h",[
+    ('int thread_get_state_port(uint32_t port, uint32_t flavor, uint32_t* out, uint32_t* count);',
+     'int thread_get_state_port(uint32_t port, uint32_t flavor, uint32_t* out, uint32_t* count);\nint thread_info_port(uint32_t port,uint32_t flavor,uint32_t* out,uint32_t* count);'),
+])
+edit("kernel/signals.cpp",[
+    ('#include "trap.h"', '#include "trap.h"\n#include "threads.h"\n#include "thread_accounting.h"'),
+    ('''int thread_get_state_port(uint32_t port, uint32_t flavor, uint32_t* out, uint32_t* count) {''',
+     '''int thread_info_port(uint32_t port,uint32_t flavor,uint32_t* out,uint32_t* count){
+  int tid=0,suspends=0;uint64_t tsd=0;
+  {
+    RetiredHold hold;
+    ThreadHost* th=live_find(port);
+    if(!th)return 4;
+    tid=th->host_tid;
+    tsd=__atomic_load_n(&th->tsd,__ATOMIC_ACQUIRE);
+    suspends=load(&th->suspend_count);
+  }
+  if(flavor==4){ // THREAD_IDENTIFIER_INFO: same host TID as thread_selfid.
+    if(*count<6)return 4;
+    uint64_t result[3]={static_cast<uint64_t>(tid),tsd,
+        tsd?tsd+threads::g_reg.dispatch_queue_offset:0};
+    memcpy(out,result,sizeof result);*count=6;return 0;
+  }
+  if(flavor==3){
+    if(*count<10)return 4;
+    thread_accounting::Basic data{};
+    if(!thread_accounting::read_basic(tid,suspends,data))return 5;
+    memcpy(out,&data,sizeof data);*count=10;return 0;
+  }
+  ILOG(kMissing,"thread_info unsupported flavor %u count %u",flavor,*count);
+  return 4;
+}
+
+int thread_get_state_port(uint32_t port, uint32_t flavor, uint32_t* out, uint32_t* count) {'''),
+])
+edit("kernel/mig.cpp",[
+    ('''    case gen::MIG_thread_get_state_to_user: {''',
+     '''    case gen::MIG_thread_info: {
+      if(kind!=Kobj::kThread)return 0;
+      uint32_t flavor=arg<uint32_t>(rq,0),count=arg<uint32_t>(rq,4);
+      uint32_t reply[11]={};
+      int kr=thread_info_port(rq.remote,flavor,reply+1,&count);
+      ILOG(kTrap,"thread_info flavor %u count %u result %d",flavor,count,kr);
+      reply[0]=count;
+      n=kr?r.simple(kr):r.simple(KERN_SUCCESS,reply,4*(1+count));
+      return 0;
+    }
+    case gen::MIG_thread_get_state_to_user: {'''),
+])

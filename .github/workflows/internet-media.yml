@@ -51,6 +51,7 @@ jobs:
           xcrun --sdk iphoneos clang -arch arm64e -miphoneos-version-min=16.0 -O1 -fobjc-arc -framework Foundation -framework AVFoundation -framework VideoToolbox -framework CoreMedia -framework CoreVideo "$GITHUB_WORKSPACE/media-lab/decodeprobe.m" -o build/guest/decodeprobe
           xcrun --sdk iphoneos clang -arch arm64e -miphoneos-version-min=16.0 -O1 -fobjc-arc -framework Foundation -framework VideoToolbox -framework CoreMedia -framework CoreVideo "$GITHUB_WORKSPACE/media-lab/rawdecode.m" -o build/guest/rawdecode
           xcrun --sdk iphoneos clang -arch arm64e -miphoneos-version-min=16.0 -O1 -Wall -Wextra "$GITHUB_WORKSPACE/media-lab/media_sequence.c" -o build/guest/media-sequence
+          xcrun --sdk iphoneos clang -arch arm64e -miphoneos-version-min=16.0 -O1 -Wall -Wextra "$GITHUB_WORKSPACE/media-lab/threadprobe.c" -o build/guest/threadprobe
           scripts/build-dns.sh
           python3 "$GITHUB_WORKSPACE/media-lab/instrument_installer.py" guest/installer/idroid-installd.m
           scripts/build-installer.sh
@@ -109,7 +110,7 @@ jobs:
           test "$(df --output=avail -BG "$IDROID_LOCAL_DIR" | tail -1 | tr -dc 0-9)" -ge 40
           mkdir -p build/guest
           tar -xf "$RUNNER_TEMP/media-artifact/media-guest.tar" -C build/guest
-          chmod 755 build/android/ikernel build/guest/jsprobe build/guest/launchprobe build/guest/idroid-dns build/guest/idroid-installd build/guest/decodeprobe build/guest/rawdecode build/guest/media-sequence
+          chmod 755 build/android/ikernel build/guest/jsprobe build/guest/launchprobe build/guest/idroid-dns build/guest/idroid-installd build/guest/decodeprobe build/guest/rawdecode build/guest/media-sequence build/guest/threadprobe
           scripts/build-fwprep.sh host
           curl -fsSL --retry 5 --retry-all-errors -C - -o "$IDROID_LOCAL_DIR/fw.ipsw" "$IPSW_URL"
           build/host/fwprep install -local-ipsw -firmware "$IDROID_LOCAL_DIR/firmware" -root "$IDROID_LOCAL_DIR/root" -ikernel "$PWD/build/android/ikernel" < "$IDROID_LOCAL_DIR/fw.ipsw" 2>&1 | grep -v '^progress ' | tail -60
@@ -122,6 +123,12 @@ jobs:
           cd "$RUNNER_TEMP/idroid-src"
           timeout 180 scripts/run.sh /usr/local/bin/jsprobe 2>&1 | tee "$RUNNER_TEMP/jsprobe.log"
           grep -q '^done$' "$RUNNER_TEMP/jsprobe.log"
+      - name: Verify native pthread identity and thread accounting
+        run: |
+          set -euxo pipefail
+          cd "$RUNNER_TEMP/idroid-src"
+          timeout 90 scripts/run.sh /usr/local/bin/threadprobe 2>&1 | tee "$RUNNER_TEMP/threadprobe.log"
+          grep -q '^done$' "$RUNNER_TEMP/threadprobe.log"
       - name: Prepare local HTTP media fixtures
         run: |
           set -euxo pipefail
@@ -186,13 +193,13 @@ jobs:
           rm -f "$root/private/var/idroid/home-ready"
           python3 "$GITHUB_WORKSPACE/media-lab/stage_job.py" "$root/System/Library/xpc/launchd.plist"
           test -s "$root/System/Library/Caches/idroid/registry.bin"
-          "$IK" --root "$root" --local-dns --log missing,load,trap,enter,caller --only lsd,idroid-installd,videocodecd,decodeprobe,rawdecode --guest-env OS_ACTIVITY_DT_MODE=1 --panel-port 27042 /sbin/launchd > "$RUNNER_TEMP/boot.log" 2>&1 &
+          "$IK" --root "$root" --local-dns --log missing,load --only lsd,idroid-installd,installd,videocodecd,decodeprobe,rawdecode --guest-env OS_ACTIVITY_DT_MODE=1 --panel-port 27042 /sbin/launchd > "$RUNNER_TEMP/boot.log" 2>&1 &
           boot=$!
           trap 'dkill; kill "$boot" "$(cat "$RUNNER_TEMP/server.pid")" 2>/dev/null || true' EXIT
           # Collect real guest stacks during a stall, without touching unrelated host processes.
           (
-            sleep 150
-            for name in lsd SpringBoard videocodecd idroid-installd; do
+            sleep 300
+            for name in lsd SpringBoard installd videocodecd idroid-installd; do
               for pid in $(pgrep -x "$name" || true); do
                 if [ "$(readlink "/proc/$pid/exe" 2>/dev/null)" = "$IK" ]; then
                   echo "dump $name host pid $pid"
@@ -234,6 +241,7 @@ jobs:
           name: internet-media-logs
           path: |
             ${{ runner.temp }}/jsprobe.log
+            ${{ runner.temp }}/threadprobe.log
             ${{ runner.temp }}/http.log
             ${{ runner.temp }}/boot.log
             ${{ runner.temp }}/web-report.json

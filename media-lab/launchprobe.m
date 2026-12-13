@@ -11,7 +11,7 @@ int main(void){@autoreleasepool{
  puts("Waiting for standard installer and SpringBoard readiness");
  NSString* receipt=@"/private/var/mobile/Media/iDroidInbox/.results/web-probe";
  NSString* home=@"/private/var/idroid/home-ready";
- for(int i=0;i<120;i++){@autoreleasepool{
+ for(int i=0;i<300;i++){@autoreleasepool{
   NSString* result=[NSString stringWithContentsOfFile:receipt encoding:NSUTF8StringEncoding error:NULL];
   BOOL ready=[[NSFileManager defaultManager] fileExistsAtPath:home];
   if(i%10==0)NSLog(@"home=%d receipt=%@",ready,result?:@"none");
