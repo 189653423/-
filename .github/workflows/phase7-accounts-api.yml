@@ -117,7 +117,8 @@ jobs:
           cp "$cache" "$RUNNER_TEMP/account-stock.plist"
           cp "$disabled" "$RUNNER_TEMP/account-stock-disabled.plist"
           probe="$root/private/var/tmp/phase7-account-startup.log"
-          api="$root/private/var/tmp/phase7-accounts-api.log"
+          api_prefix="$root/private/var/tmp/phase7-accounts-api"
+          operations=(known-type missing-account enumeration)
           boot=""
           stop_guest() {
             dkill
@@ -129,7 +130,9 @@ jobs:
           trap 'stop_guest' EXIT
           run_offline() {
             local mode="$1" marker="$2" seconds="$3"
-            rm -f "$probe" "$api"
+            local op all_done
+            rm -f "$probe"
+            for op in "${operations[@]}"; do rm -f "$api_prefix-$op.log"; done
             # Same nonroot runtime and local resolver option as public tests, but no
             # external interface or default route. Trace only relevant programs.
             local uid gid soft host_net
@@ -144,20 +147,31 @@ jobs:
               ulimit -Sn "$4"
               exec setpriv --reuid="$1" --regid="$2" --init-groups --no-new-privs --reset-env -- sh -ec '"'"'
                 python3 "$1" "$2" "$3"
-                exec "$4" --root "$5" --local-dns --log load,trap,enter --only tzinit,account-startup,accounts-api --panel-port 0 /sbin/launchd
+                exec "$4" --root "$5" --local-dns --log load,trap,enter --only tzinit,account-startup,accounts-api,accountsd --panel-port 0 /sbin/launchd
               '"'"' sh "$7" "$1" "$5" "$3" "$6"
             ' sh "$uid" "$gid" "$IK" "$soft" "$host_net" "$root" "$GITHUB_WORKSPACE/phase7-lab/offline_exec.py" > "$RUNNER_TEMP/$mode-boot.log" 2>&1 &
             boot=$!
             for i in $(seq 1 "$seconds"); do
               if ! kill -0 "$boot" 2>/dev/null; then break; fi
               if grep -q "^$marker$" "$probe" 2>/dev/null; then
-                if [ "$mode" != account ] || grep -q '^accounts-probe-finished$' "$api" 2>/dev/null; then break; fi
+                if [ "$mode" != account ]; then break; fi
+                all_done=1
+                for op in "${operations[@]}"; do
+                  grep -q '^accounts-probe-finished$' "$api_prefix-$op.log" 2>/dev/null || all_done=0
+                done
+                if [ "$all_done" = 1 ]; then break; fi
               fi
               sleep 1
             done
             if [ -f "$probe" ]; then cp "$probe" "$RUNNER_TEMP/$mode-startup.log"; fi
-            if [ -f "$api" ]; then cp "$api" "$RUNNER_TEMP/accounts-api.log"; fi
             stop_guest
+            if [ "$mode" = account ]; then
+              for op in "${operations[@]}"; do
+                if [ -f "$api_prefix-$op.log" ]; then
+                  cp "$api_prefix-$op.log" "$RUNNER_TEMP/accounts-api-$op.log" || return 1
+                fi
+              done
+            fi
             grep -q '^offline namespace verified$' "$RUNNER_TEMP/$mode-boot.log" || return 1
             grep -q "^$marker$" "$RUNNER_TEMP/$mode-startup.log" 2>/dev/null || return 1
           }
@@ -178,8 +192,11 @@ jobs:
           run_offline account startup-probe-finished 90 || startup_status=$?
           python3 "$GITHUB_WORKSPACE/phase7-lab/check_account_startup.py" "$RUNNER_TEMP/account-manifest.json" "$RUNNER_TEMP/account-boot.log" "$RUNNER_TEMP/account-startup.log" | tee "$RUNNER_TEMP/account-results.json"
           test "$startup_status" = 0
-          if [ -f "$RUNNER_TEMP/accounts-api.log" ]; then cat "$RUNNER_TEMP/accounts-api.log"; fi
-          python3 "$GITHUB_WORKSPACE/phase7-lab/check_accounts_api.py" "$RUNNER_TEMP/accounts-api.log" | tee "$RUNNER_TEMP/accounts-api-results.json"
+          for op in "${operations[@]}"; do
+            echo "=== $op ==="
+            if [ -f "$RUNNER_TEMP/accounts-api-$op.log" ]; then cat "$RUNNER_TEMP/accounts-api-$op.log"; fi
+          done
+          python3 "$GITHUB_WORKSPACE/phase7-lab/check_accounts_api.py" "$RUNNER_TEMP" | tee "$RUNNER_TEMP/accounts-api-results.json"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -193,6 +210,8 @@ jobs:
             ${{ runner.temp }}/account-boot.log
             ${{ runner.temp }}/account-startup.log
             ${{ runner.temp }}/account-results.json
-            ${{ runner.temp }}/accounts-api.log
+            ${{ runner.temp }}/accounts-api-known-type.log
+            ${{ runner.temp }}/accounts-api-missing-account.log
+            ${{ runner.temp }}/accounts-api-enumeration.log
             ${{ runner.temp }}/accounts-api-results.json
           if-no-files-found: warn
