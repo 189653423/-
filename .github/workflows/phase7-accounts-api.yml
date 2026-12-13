@@ -129,7 +129,7 @@ jobs:
           trap 'stop_guest' EXIT
           run_offline() {
             local mode="$1" marker="$2" seconds="$3"
-            rm -f "$probe"
+            rm -f "$probe" "$api"
             # Same nonroot runtime and local resolver option as public tests, but no
             # external interface or default route. Trace only relevant programs.
             local uid gid soft host_net
@@ -144,7 +144,7 @@ jobs:
               ulimit -Sn "$4"
               exec setpriv --reuid="$1" --regid="$2" --init-groups --no-new-privs --reset-env -- sh -ec '"'"'
                 python3 "$1" "$2" "$3"
-                exec "$4" --root "$5" --local-dns --log load,trap,enter --only tzinit,account-startup --panel-port 0 /sbin/launchd
+                exec "$4" --root "$5" --local-dns --log load,trap,enter --only tzinit,account-startup,accounts-api --panel-port 0 /sbin/launchd
               '"'"' sh "$7" "$1" "$5" "$3" "$6"
             ' sh "$uid" "$gid" "$IK" "$soft" "$host_net" "$root" "$GITHUB_WORKSPACE/phase7-lab/offline_exec.py" > "$RUNNER_TEMP/$mode-boot.log" 2>&1 &
             boot=$!
@@ -178,6 +178,7 @@ jobs:
           run_offline account startup-probe-finished 90 || startup_status=$?
           python3 "$GITHUB_WORKSPACE/phase7-lab/check_account_startup.py" "$RUNNER_TEMP/account-manifest.json" "$RUNNER_TEMP/account-boot.log" "$RUNNER_TEMP/account-startup.log" | tee "$RUNNER_TEMP/account-results.json"
           test "$startup_status" = 0
+          if [ -f "$RUNNER_TEMP/accounts-api.log" ]; then cat "$RUNNER_TEMP/accounts-api.log"; fi
           python3 "$GITHUB_WORKSPACE/phase7-lab/check_accounts_api.py" "$RUNNER_TEMP/accounts-api.log" | tee "$RUNNER_TEMP/accounts-api-results.json"
       - uses: actions/upload-artifact@v4
         if: always()
