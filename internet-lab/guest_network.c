@@ -74,10 +74,12 @@ int main(void) {
   sn=sizeof local;assert(!bind(listener,(struct sockaddr*)&local,sn)&&!getsockname(listener,(struct sockaddr*)&local,&sn));
   assert(!connect(sock,(struct sockaddr*)&local,sn));
   int nr=(int)syscall(502,nc,4,id,16,reply,sizeof reply);
-  assert(nr>36&&reply[36]==11);
+  assert(nr>57&&reply[36]==1&&reply[57]==11);
   assert(syscall(502,nc,16,id,16,reply,sizeof reply)==0);
-  close(sock);assert(syscall(502,nc,16,id,16,reply,sizeof reply)==36);
+  close(sock);assert(syscall(502,nc,16,id,16,reply,sizeof reply)==57);
   assert(syscall(502,nc,18,flow+16,16,NULL,0)==0);
+  assert(syscall(502,nc,16,NULL,0,reply,sizeof reply)==57&&reply[36]==1&&!memcmp(reply+41,id,16));
+  assert(syscall(502,nc,16,NULL,0,reply,sizeof reply)==-1&&errno==ENOENT);
   assert(syscall(502,nc,2,id,16,NULL,0)==0);
   assert(syscall(502,nc,4,id,16,reply,sizeof reply)==-1&&errno==ENOENT);
   close(listener);close(nc2);close(nc);puts("PASS guest NECP registration and actual socket endpoint");

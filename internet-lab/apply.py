@@ -854,3 +854,40 @@ for name,dest in [("necp_state.h","kernel"),("necp_state_test.cpp","tests/host")
     p=src/dest/name
     if p.exists(): raise RuntimeError(f"refuse overwrite {p}")
     shutil.copyfile(here/name,p)
+
+
+# NECP completion notification and wildcard copy are required by the
+# Network.framework dispatch source. Only report real endpoint changes.
+edit("kernel/bsd_net.cpp",[
+    ('''  if (!result.err || result.err == d::EINPROGRESS_) kevent::socket_connecting(fd);
+  return result;''',
+     '''  if (!result.err || result.err == d::EINPROGRESS_) kevent::socket_connecting(fd);
+  if (!result.err) g_necp.socket_changed(fd);
+  return result;'''),
+    ('''      if (getsockopt(fd, level, opt, &value, len) < 0) return Sys::fail(d::err(errno));
+      if (value) value = d::err(value);''',
+     '''      if (getsockopt(fd, level, opt, &value, len) < 0) return Sys::fail(d::err(errno));
+      g_necp.socket_changed(fd);
+      if (value) value = d::err(value);'''),
+    ('''  if (a[3] != 16) return Sys::fail(d::EINVAL_);
+  necp_state::Id uuid{};
+  memcpy(uuid.data(),id,16);''',
+     '''  const bool copy_result = a[1] == 4 || a[1] == 16 || a[1] == 26;
+  if (a[3] != 16 && !(copy_result && !a[2] && !a[3])) return Sys::fail(d::EINVAL_);
+  if (a[3] && !a[2]) return Sys::fail(d::EFAULT_);
+  necp_state::Id uuid{};
+  if (a[3]) memcpy(uuid.data(),id,16);'''),
+    ('g_necp.result(fd,uuid,std::move(base),buf,size,n,a[1]!=4)',
+     'g_necp.result(fd,uuid,std::move(base),buf,size,n,a[1]!=4,a[1]==26)'),
+    ('void net_necp_reset() { g_necp.reset(); }',
+     'void net_necp_reset() { g_necp.reset(); }\nvoid net_necp_socket_changed(int fd) { g_necp.socket_changed(fd); }'),
+])
+edit("kernel/kevent.cpp",[
+    ('namespace idroid::kevent {',
+     'namespace idroid::trap { void net_necp_socket_changed(int); }\nnamespace idroid::kevent {'),
+    ('''        if (k.kev.filter == EVFILT_SOCK) {
+          if (!k.sock_connected) {''',
+     '''        if (k.kev.filter == EVFILT_SOCK) {
+          trap::net_necp_socket_changed(fd);
+          if (!k.sock_connected) {'''),
+])

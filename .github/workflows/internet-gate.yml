@@ -1,7 +1,7 @@
 name: Internet and inherited regression gate (no APK)
 on:
   push:
-    branches: [stability-internet-necp]
+    branches: [stability-internet-quic]
     paths: ['internet-lab/**', 'staging/**', '.github/workflows/internet-gate.yml']
   workflow_dispatch:
 permissions:

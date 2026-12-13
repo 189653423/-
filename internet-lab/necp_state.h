@@ -6,6 +6,7 @@
 #include <netinet/tcp.h>
 #include <dirent.h>
 #include <fcntl.h>
+#include <poll.h>
 #include <unistd.h>
 #include <cerrno>
 #include <cstdint>
@@ -68,8 +69,9 @@ inline bool endpoint(const sockaddr_storage& a,socklen_t n,uint8_t (&out)[28]){
  }
  return false;
 }
-struct Binding{Id id;uint64_t socket;int hint;};
-struct Client{Id id;Bytes parameters;std::vector<Id> flows;Bytes last;bool unread=true;};
+struct Binding{Id id;uint64_t socket;int hint;Bytes observed;};
+struct Flow{Id id;Bytes last;bool unread=true;};
+struct Client{Id id;Bytes parameters;std::vector<Flow> flows;Bytes last;bool unread=true;};
 struct Session{uint64_t key;int hint;std::vector<Client> clients;};
 class Registry{
  std::mutex lock;
@@ -81,15 +83,24 @@ class Registry{
   for(auto& s:sessions)if(s.key==k)return &s;
   return nullptr;
  }
- Client* client(Session& s,const Id& id){
-  for(auto& c:s.clients)if(c.id==id||std::find(c.flows.begin(),c.flows.end(),id)!=c.flows.end())return &c;
+ static Flow* flow(Client& c,const Id& id){
+  for(auto& f:c.flows)if(f.id==id)return &f;
   return nullptr;
+ }
+ Client* client(Session& s,const Id& id){
+  for(auto& c:s.clients)if(c.id==id||flow(c,id))return &c;
+  return nullptr;
+ }
+ static bool unread(const Client& c){
+  if(c.unread)return true;
+  for(const auto& f:c.flows)if(f.unread)return true;
+  return false;
  }
  bool known(const Id& id){for(auto& s:sessions)if(client(s,id))return true;return false;}
  void drop(const Id& id){
   bindings.erase(std::remove_if(bindings.begin(),bindings.end(),[&](const Binding& b){return b.id==id;}),bindings.end());
  }
- void erase_client(Client& c){drop(c.id);for(auto& f:c.flows)drop(f);}
+ void erase_client(Client& c){drop(c.id);for(auto& f:c.flows)drop(f.id);}
  void prune(){
   for(auto i=sessions.begin();i!=sessions.end();){
    int p=pin(i->key,i->hint);
@@ -103,14 +114,17 @@ class Registry{
   }
  }
  static void notify(int fd){
+  // Readiness is level-triggered, not a count of pending changes. Avoid
+  // filling the socket queue when many clients change together.
+  pollfd ready{fd,POLLIN,0};if(poll(&ready,1,0)>0&&(ready.revents&POLLIN))return;
   sockaddr_un a{};socklen_t n=sizeof a;
   if(!getsockname(fd,reinterpret_cast<sockaddr*>(&a),&n)){
    char marker=1;sendto(fd,&marker,1,MSG_DONTWAIT|MSG_NOSIGNAL,reinterpret_cast<sockaddr*>(&a),n);
   }
  }
  static void clear_notice(int fd,Session& s){
-  for(const auto& c:s.clients)if(c.unread)return;
-  char ch;while(recv(fd,&ch,1,MSG_DONTWAIT)>0){}
+  for(const auto& c:s.clients)if(unread(c))return;
+  char ch;for(unsigned i=0;i<256;++i)if(recv(fd,&ch,1,MSG_DONTWAIT)<0)break;
  }
  static void append_flow(Bytes& out,const Binding& b){
   int fd=pin(b.socket,b.hint);if(fd<0)return;
@@ -127,13 +141,28 @@ class Registry{
   uint8_t local[28]{},remote[28]{};
   if(!connected||!endpoint(l,ln,local)||!endpoint(r,rn,remote))return;
   // Actual assigned socket endpoints, not a fictional Nexus or migration.
-  bool loop=(r.ss_family==AF_INET?
-     (reinterpret_cast<const uint8_t*>(&reinterpret_cast<const sockaddr_in&>(r).sin_addr)[0]==127):
-     IN6_IS_ADDR_LOOPBACK(&reinterpret_cast<const sockaddr_in6&>(r).sin6_addr));
+  bool loop=false;
+  if(r.ss_family==AF_INET)loop=(ntohl(reinterpret_cast<const sockaddr_in&>(r).sin_addr.s_addr)>>24)==127;
+  else {
+    const auto& ip=reinterpret_cast<const sockaddr_in6&>(r).sin6_addr;
+    loop=IN6_IS_ADDR_LOOPBACK(&ip)||(IN6_IS_ADDR_V4MAPPED(&ip)&&ip.s6_addr[12]==127);
+  }
   Bytes flow;tlv(flow,16,b.id.data(),16);word(flow,7,0x40);
   uint32_t iface[2]={0,loop?1u:4u};tlv(flow,8,iface,8);
   tlv(flow,200,local,28);tlv(flow,201,remote,28);
   tlv(out,11,flow.data(),static_cast<uint32_t>(flow.size()));
+ }
+ void changed_id(const Id& id){
+  for(auto& owner:sessions)if(auto* c=client(owner,id)){
+    c->unread=true;if(auto* f=flow(*c,id))f->unread=true;
+    int fd=pin(owner.key,owner.hint);if(fd>=0){notify(fd);close(fd);}
+  }
+ }
+ Bytes compose(const Client& c,const Id& id,Bytes base){
+  tlv(base,1,c.id.data(),16);
+  for(const auto& b:bindings)
+   if(b.id==id||(id==c.id&&std::any_of(c.flows.begin(),c.flows.end(),[&](const Flow& f){return f.id==b.id;})))append_flow(base,b);
+  return base;
  }
 public:
  // The autobound datagram socket is NOT connected to itself (so it does
@@ -176,10 +205,7 @@ public:
   for(auto b=bindings.begin();b!=bindings.end();++b){
    if(b->socket!=key)continue;
    int p=pin(key,b->hint);if(p>=0){close(p);return;}
-   for(auto& owner:sessions)if(auto* c=client(owner,b->id)){
-    c->unread=true;int session_fd=pin(owner.key,owner.hint);
-    if(session_fd>=0){notify(session_fd);close(session_fd);}
-   }
+   changed_id(b->id);
    bindings.erase(b);return;
   }
  }
@@ -195,7 +221,7 @@ public:
   std::lock_guard<std::mutex> guard(lock);auto* s=session(cookie(fd));if(!s)return EBADF;
   auto* c=client(*s,id);if(!c)return ENOENT;
   if(flow){
-   auto i=std::find(c->flows.begin(),c->flows.end(),id);if(i==c->flows.end())return ENOENT;
+   auto i=std::find_if(c->flows.begin(),c->flows.end(),[&](const Flow& f){return f.id==id;});if(i==c->flows.end())return ENOENT;
    drop(id);c->flows.erase(i);c->unread=true;notify(fd);
   }else{
    if(c->id!=id)return ENOENT;
@@ -210,37 +236,71 @@ public:
   auto* c=client(*s,parent);if(!c||c->id!=parent)return ENOENT;
   if(zero(flow)||known(flow))return EEXIST;
   if(c->flows.size()>=max_flows)return ENOSPC;
-  c->flows.push_back(flow);c->unread=true;notify(fd);return 0;
+  c->flows.push_back({flow,{},true});c->unread=true;notify(fd);return 0;
  }
  int copy_parameters(int fd,const Id& id,uint8_t* out,size_t cap,size_t& n){
   std::lock_guard<std::mutex> guard(lock);auto* s=session(cookie(fd));if(!s)return EBADF;
-  auto* c=client(*s,id);if(!c)return ENOENT;if(cap<c->parameters.size())return ERANGE;
+  auto* c=client(*s,id);if(!c)return ENOENT;if(cap<c->parameters.size())return EINVAL;
   n=c->parameters.size();memcpy(out,c->parameters.data(),n);return 0;
  }
  int associate(int fd,const Id& id){
   uint64_t key=cookie(fd);if(!key)return EBADF;
   std::lock_guard<std::mutex> guard(lock);
   if(!zero(id)&&!known(id))return ENOENT;
-  bindings.erase(std::remove_if(bindings.begin(),bindings.end(),[&](const Binding& b){return b.socket==key;}),bindings.end());
+  auto old=std::find_if(bindings.begin(),bindings.end(),[&](const Binding& b){return b.socket==key;});
+  if(old!=bindings.end()){
+   if(old->id==id)return 0;
+   Id retired=old->id;bindings.erase(old);changed_id(retired);
+  }
   if(zero(id))return 0;
   if(bindings.size()>=max_bindings){prune();if(bindings.size()>=max_bindings)return ENOSPC;}
-  bindings.push_back({id,key,fd});return 0;
+  Binding b{id,key,fd,{}};append_flow(b.observed,b);
+  bindings.push_back(std::move(b));changed_id(id);return 0;
  }
  Id association(int fd){
   std::lock_guard<std::mutex> guard(lock);uint64_t key=cookie(fd);
   for(auto& b:bindings)if(b.socket==key)return b.id;
   return {};
  }
- int result(int fd,const Id& id,Bytes base,uint8_t* out,size_t cap,size_t& n,bool updated){
+ // Called only on real connect/completion events. No synthetic viability
+ // or network reachability. Duplicate notifications for the same endpoint
+ // state are suppressed.
+ void socket_changed(int fd){
+  if(!active.load(std::memory_order_acquire))return;
+  uint64_t key=cookie(fd);if(!key)return;
+  std::lock_guard<std::mutex> guard(lock);
+  for(auto& b:bindings)if(b.socket==key){
+   Bytes current;append_flow(current,b);
+   if(current!=b.observed){b.observed=std::move(current);changed_id(b.id);}
+   return;
+  }
+ }
+ int result(int fd,const Id& requested,Bytes base,uint8_t* out,size_t cap,size_t& n,bool updated,bool final=false){
   std::lock_guard<std::mutex> guard(lock);auto* s=session(cookie(fd));if(!s)return EBADF;
-  auto* c=client(*s,id);if(!c)return ENOENT;
-  for(const auto& b:bindings)
-   if(b.id==id||(id==c->id&&std::find(c->flows.begin(),c->flows.end(),b.id)!=c->flows.end()))append_flow(base,b);
-  if(updated&&c->id==id&&!c->unread&&base==c->last){n=0;clear_notice(fd,*s);return 0;}
-  if(base.size()>cap)return ERANGE;
-  n=base.size();if(n)memcpy(out,base.data(),n);
-  if(c->id==id){c->last=std::move(base);c->unread=false;clear_notice(fd,*s);}
-  return 0;
+  Id id=requested;Client* c=nullptr;
+  if(zero(id)){
+   for(auto& candidate:s->clients)if(unread(candidate)){c=&candidate;break;}
+   if(!c){clear_notice(fd,*s);return ENOENT;}
+   id=c->id;
+  }else c=client(*s,id);
+  if(!c)return ENOENT;
+  auto* f=flow(*c,id);
+  Bytes bytes=compose(*c,id,base);
+  if(updated&&!(f?(f->unread||c->unread):unread(*c))&&bytes==(f?f->last:c->last)){
+    n=0;clear_notice(fd,*s);return 0;
+  }
+  if(bytes.size()>cap&&!final)return EINVAL;
+  // Match Darwin's FINAL behavior: discard an unread result on a short
+  // buffer, rather than waking the caller forever for the same result.
+  if(bytes.size()<=cap){n=bytes.size();memcpy(out,bytes.data(),n);}
+  else n=0;
+  c->unread=false;
+  if(f){f->last=std::move(bytes);f->unread=false;}
+  else {
+    c->last=std::move(bytes);
+    for(auto& item:c->flows){item.last=compose(*c,item.id,base);item.unread=false;}
+  }
+  clear_notice(fd,*s);return n?0:EINVAL;
  }
 };
 }
