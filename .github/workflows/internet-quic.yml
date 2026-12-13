@@ -1,0 +1,130 @@
+name: Native iOS TLS, HTTP2 and QUIC acceptance (no APK)
+on:
+  push:
+    branches: [stability-internet-quic-tests]
+    paths: ['quic-lab/**', '.github/workflows/internet-quic.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: internet-quic-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  NDK_VERSION: 29.0.14206865
+  IPSW_URL: https://updates.cdn-apple.com/2026FallFCS/c88fcdd7-5c0b-4f57-81f3-42fc081327fc/iPhone14,7_27.2.1_24B156_Restore.ipsw
+jobs:
+  kernel:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - run: bash staging/materialize.sh "$RUNNER_TEMP/idroid-src"
+      - name: Build ARM64 kernel
+        run: |
+          cd "$RUNNER_TEMP/idroid-src"
+          export ANDROID_NDK="$ANDROID_HOME/ndk/$NDK_VERSION"
+          if [ ! -d "$ANDROID_NDK" ]; then "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;$NDK_VERSION"; fi
+          scripts/build.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: quic-kernel
+          path: ${{ runner.temp }}/idroid-src/build/android/ikernel
+          if-no-files-found: error
+  guest-binaries:
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - run: bash staging/materialize.sh "$RUNNER_TEMP/idroid-src"
+      - name: Build real iOS arm64e network tests
+        run: |
+          cd "$RUNNER_TEMP/idroid-src"
+          mkdir -p build/guest
+          xcrun --sdk iphoneos clang -arch arm64e -miphoneos-version-min=16.0 -O1 -fobjc-arc -framework Foundation -framework Network -framework Security "$GITHUB_WORKSPACE/quic-lab/probe.m" -o build/guest/protocolprobe
+      - uses: actions/upload-artifact@v4
+        with:
+          name: quic-guest
+          path: ${{ runner.temp }}/idroid-src/build/guest/
+          if-no-files-found: error
+  execute:
+    needs: [kernel, guest-binaries]
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 90
+    env:
+      IDROID_TARGET: local
+    steps:
+      - uses: actions/checkout@v4
+      - run: bash staging/materialize.sh "$RUNNER_TEMP/idroid-src"
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26.0'
+          cache: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: quic-kernel
+          path: ${{ runner.temp }}/idroid-src/build/android
+      - uses: actions/download-artifact@v4
+        with:
+          name: quic-guest
+          path: ${{ runner.temp }}/idroid-src/build/guest
+      - name: Set local runtime path
+        run: echo "IDROID_LOCAL_DIR=$RUNNER_TEMP/idroid-local" >> "$GITHUB_ENV"
+      - name: Reclaim unused SDK space on disposable ARM64 runner
+        run: |
+          df -h /
+          for dir in /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/share/boost /usr/local/share/powershell /opt/hostedtoolcache/CodeQL; do
+            if [ -d "$dir" ]; then sudo du -sh "$dir"; sudo rm -rf -- "$dir"; fi
+          done
+          if command -v docker >/dev/null; then sudo docker image prune -af || true; fi
+          df -h /
+      - name: Prepare real firmware as upstream CI does
+        run: |
+          set -euxo pipefail
+          cd "$RUNNER_TEMP/idroid-src"
+          mkdir -p "$IDROID_LOCAL_DIR"
+          df -h "$IDROID_LOCAL_DIR"
+          test "$(df --output=avail -BG "$IDROID_LOCAL_DIR" | tail -1 | tr -dc 0-9)" -ge 40
+          chmod 755 build/android/ikernel build/guest/*
+          scripts/build-fwprep.sh host
+          curl -fsSL --retry 5 --retry-all-errors -C - -o "$IDROID_LOCAL_DIR/fw.ipsw" "$IPSW_URL"
+          build/host/fwprep install -local-ipsw -firmware "$IDROID_LOCAL_DIR/firmware" -root "$IDROID_LOCAL_DIR/root" -ikernel "$PWD/build/android/ikernel" < "$IDROID_LOCAL_DIR/fw.ipsw" 2>&1 | grep -v '^progress ' | tail -60
+          rm -f "$IDROID_LOCAL_DIR/fw.ipsw"
+      - name: Start deterministic trusted TLS endpoints
+        run: |
+          set -euxo pipefail
+          mkdir -p "$RUNNER_TEMP/protocol-fixture"
+          bash "$GITHUB_WORKSPACE/quic-lab/cert.sh" "$RUNNER_TEMP/protocol-fixture"
+          python3 -m venv "$RUNNER_TEMP/protocol-venv"
+          "$RUNNER_TEMP/protocol-venv/bin/pip" install 'aioquic==1.2.0' 'h2==4.2.0'
+          "$RUNNER_TEMP/protocol-venv/bin/python" "$GITHUB_WORKSPACE/quic-lab/server.py" "$RUNNER_TEMP/protocol-fixture" > "$RUNNER_TEMP/protocol-server.log" 2>&1 &
+          echo "$!" > "$RUNNER_TEMP/protocol-server.pid"
+          for i in $(seq 1 50); do if grep -q '^READY$' "$RUNNER_TEMP/protocol-server.log"; then break; fi; sleep .1; done
+          grep -q '^READY$' "$RUNNER_TEMP/protocol-server.log"
+          mkdir -p "$IDROID_LOCAL_DIR/root/private/var/tmp"
+          cp "$RUNNER_TEMP/protocol-fixture/ca.der" "$IDROID_LOCAL_DIR/root/private/var/tmp/idroid-test-ca.der"
+      - name: Exercise actual guest HTTP2, native QUIC stream and HTTP3 independently
+        run: |
+          set -uo pipefail
+          cd "$RUNNER_TEMP/idroid-src"
+          bad=0
+          trap 'kill "$(cat "$RUNNER_TEMP/protocol-server.pid")" 2>/dev/null || true' EXIT
+          for mode in h2 quic h3; do
+            if timeout 90 scripts/run.sh /usr/local/bin/protocolprobe "$mode" /private/var/tmp/idroid-test-ca.der 2>&1 | tee "$RUNNER_TEMP/$mode.log" && grep -q '^done$' "$RUNNER_TEMP/$mode.log"; then
+              echo "$mode passed"
+            else
+              echo "$mode failed"
+              bad=1
+            fi
+          done
+          cat "$RUNNER_TEMP/protocol-server.log"
+          exit "$bad"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: quic-protocol-logs
+          path: |
+            ${{ runner.temp }}/h2.log
+            ${{ runner.temp }}/quic.log
+            ${{ runner.temp }}/h3.log
+            ${{ runner.temp }}/protocol-server.log
+          if-no-files-found: warn
