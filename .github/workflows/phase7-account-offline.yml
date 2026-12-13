@@ -2,7 +2,7 @@ name: Phase 7 offline original Account daemon startup
 on:
   push:
     branches: [stability-apple-services]
-    paths: ['phase7-lab/stage_account.py', 'phase7-lab/account_startup.m', 'phase7-lab/check_account_startup.py', '.github/workflows/phase7-account-offline.yml']
+    paths: ['phase7-lab/offline_exec.py', 'phase7-lab/test_offline_exec.py', 'phase7-lab/stage_account.py', 'phase7-lab/account_startup.m', 'phase7-lab/check_account_startup.py', '.github/workflows/phase7-account-offline.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -99,6 +99,7 @@ jobs:
           dput build/android/ikernel "$IK"
           scripts/prepare-data.sh
           install -D -m 0755 build/guest/account-startup "$root/usr/local/bin/account-startup"
+          (cd "$GITHUB_WORKSPACE/phase7-lab"; python3 -m unittest -v test_offline_exec.py)
           cache="$root/System/Library/xpc/launchd.plist"
           disabled="$root/private/var/db/com.apple.xpc.launchd/disabled.plist"
           cp "$cache" "$RUNNER_TEMP/account-stock.plist"
@@ -118,14 +119,21 @@ jobs:
             rm -f "$probe"
             # Same nonroot runtime and local resolver option as public tests, but no
             # external interface or default route. Trace only relevant programs.
+            local uid gid soft host_net
+            uid=$(id -u); gid=$(id -g); soft=$(ulimit -Sn); host_net=$(readlink /proc/self/ns/net)
             sudo unshare --net -- sh -ec '
               ip link set lo up
               test -z "$(ip -o link show | grep -v " lo:")"
               test -z "$(ip route show default)"
               test -z "$(ip -6 route show default)"
-              echo "offline namespace verified"
-              exec runuser -u "$1" -- "$2" --root "$3" --local-dns --log load,trap,missing --only tzinit,account-startup --panel-port 0 /sbin/launchd
-            ' sh "$(id -un)" "$IK" "$root" > "$RUNNER_TEMP/$mode-boot.log" 2>&1 &
+              # runuser/PAM resets RLIMIT_NOFILE to 1024 on modern util-linux.
+              # Keep the original runner limit: iDroid uses internal fd >= 2000.
+              ulimit -Sn "$4"
+              exec setpriv --reuid="$1" --regid="$2" --init-groups --no-new-privs --reset-env -- sh -ec '"'"'
+                python3 "$1" "$2" "$3"
+                exec "$4" --root "$5" --local-dns --log load,trap,missing --only tzinit,account-startup --panel-port 0 /sbin/launchd
+              '"'"' sh "$7" "$1" "$5" "$3" "$6"
+            ' sh "$uid" "$gid" "$IK" "$soft" "$host_net" "$root" "$GITHUB_WORKSPACE/phase7-lab/offline_exec.py" > "$RUNNER_TEMP/$mode-boot.log" 2>&1 &
             boot=$!
             for i in $(seq 1 "$seconds"); do
               if ! kill -0 "$boot" 2>/dev/null; then break; fi
