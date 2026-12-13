@@ -2,7 +2,7 @@ name: Phase 7 offline Accounts framework read-only RPC
 on:
   push:
     branches: [stability-apple-services]
-    paths: ['phase7-lab/accounts_api.m', 'phase7-lab/stage_accounts_api.py', 'phase7-lab/check_accounts_api.py', 'phase7-lab/test_accounts_api.py', '.github/workflows/phase7-accounts-api.yml']
+    paths: ['phase7-lab/accounts_api.m', 'phase7-lab/stage_accounts_api.py', 'phase7-lab/check_accounts_api.py', 'phase7-lab/test_accounts_api.py', 'phase7-lab/account_type_inventory.py', 'phase7-lab/test_account_type_inventory.py', '.github/workflows/phase7-accounts-api.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -107,7 +107,15 @@ jobs:
           scripts/prepare-data.sh
           install -D -m 0755 build/guest/account-startup "$root/usr/local/bin/account-startup"
           install -D -m 0755 build/guest/accounts-api "$root/usr/local/bin/accounts-api"
-          (cd "$GITHUB_WORKSPACE/phase7-lab"; python3 -m unittest -v test_accounts_api.py)
+          (cd "$GITHUB_WORKSPACE/phase7-lab"; python3 -m unittest -v test_accounts_api.py test_account_type_inventory.py)
+          python3 "$GITHUB_WORKSPACE/phase7-lab/account_type_inventory.py" "$root" > "$RUNNER_TEMP/account-type-inventory.json"
+          python3 - "$RUNNER_TEMP/account-type-inventory.json" <<'PY'
+          import json, sys
+          report = json.load(open(sys.argv[1]))
+          print("static account-type identifiers:", report["identifiers"])
+          print("exact iCloud identifier:", report["icloud_exact_identifier_present"])
+          print("static resources:", len(report["resources"]), "inventory errors:", len(report["errors"]))
+          PY
           install -D -m 0755 build/guest/unix-dgram-probe "$root/usr/local/bin/unix-dgram-probe"
           timeout 30 "$IK" --root "$root" --local-dns --panel-port 0 /usr/local/bin/unix-dgram-probe > "$RUNNER_TEMP/unix-dgram-native.log" 2>&1
           grep -q '^done$' "$RUNNER_TEMP/unix-dgram-native.log"
@@ -118,7 +126,7 @@ jobs:
           cp "$disabled" "$RUNNER_TEMP/account-stock-disabled.plist"
           probe="$root/private/var/tmp/phase7-account-startup.log"
           api_prefix="$root/private/var/tmp/phase7-accounts-api"
-          operations=(known-type missing-account enumeration)
+          operations=(known-type missing-account enumeration unknown-type)
           boot=""
           stop_guest() {
             dkill
@@ -196,7 +204,14 @@ jobs:
             echo "=== $op ==="
             if [ -f "$RUNNER_TEMP/accounts-api-$op.log" ]; then cat "$RUNNER_TEMP/accounts-api-$op.log"; fi
           done
-          python3 "$GITHUB_WORKSPACE/phase7-lab/check_accounts_api.py" "$RUNNER_TEMP" | tee "$RUNNER_TEMP/accounts-api-results.json"
+          # Record the negative control separately; it never replaces the three strict functional gates.
+          status=0
+          python3 "$GITHUB_WORKSPACE/phase7-lab/check_accounts_api.py" "$RUNNER_TEMP" | tee "$RUNNER_TEMP/accounts-api-results.json" || status=$?
+          for op in "${operations[@]}"; do
+            grep -qx 'settled-delay-complete' "$RUNNER_TEMP/accounts-api-$op.log" || status=1
+          done
+          grep -qx 'accounts-probe-finished' "$RUNNER_TEMP/accounts-api-unknown-type.log" || status=1
+          test "$status" = 0
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -213,5 +228,7 @@ jobs:
             ${{ runner.temp }}/accounts-api-known-type.log
             ${{ runner.temp }}/accounts-api-missing-account.log
             ${{ runner.temp }}/accounts-api-enumeration.log
+            ${{ runner.temp }}/accounts-api-unknown-type.log
+            ${{ runner.temp }}/account-type-inventory.json
             ${{ runner.temp }}/accounts-api-results.json
           if-no-files-found: warn
