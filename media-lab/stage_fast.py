@@ -13,6 +13,10 @@ for j in jobs.values():
 jobs['/System/Library/LaunchDaemons/dev.idroid.fast-mp4.plist']={
     'Label':'dev.idroid.fast-mp4','UserName':'mobile','RunAtLoad':True,
     'ProcessType':'Background',
-    'ProgramArguments':['/usr/local/bin/decodeprobe','/usr/local/share/idroid-media/clip.mp4','boot'],
-    'StandardOutPath':'/private/var/tmp/fast-mp4.log','StandardErrorPath':'/private/var/tmp/fast-mp4.log'}
+    'ProgramArguments':['/usr/local/bin/media-sequence','mp4-only'],
+    'StandardOutPath':'/private/var/tmp/fast-sequence.log','StandardErrorPath':'/private/var/tmp/fast-sequence.log'}
+jobs['/System/Library/LaunchDaemons/dev.idroid.fast-http.plist']={
+    'Label':'dev.idroid.fast-http','UserName':'mobile','RunAtLoad':True,
+    'ProcessType':'Background','ProgramArguments':['/usr/local/bin/closeprobe'],
+    'StandardOutPath':'/private/var/tmp/fast-http.log','StandardErrorPath':'/private/var/tmp/fast-http.log'}
 p.write_bytes(plistlib.dumps(d,fmt=plistlib.FMT_BINARY))

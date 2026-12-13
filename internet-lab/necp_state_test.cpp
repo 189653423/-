@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "../../kernel/necp_state.h"
 #include "../../kernel/necp_interface.h"
+#include "../../kernel/socket_notes.h"
 #include <arpa/inet.h>
 #include <poll.h>
 #include <sys/wait.h>
@@ -92,7 +93,44 @@ static void check_tick(){
  close(a);close(b);close(s);
  puts("PASS: periodic real UDP path disconnect/reconnect notifications");
 }
+static void check_tcp_fin(){
+ namespace notes=idroid::socket_notes;
+ for(int i=0;i<100;i++){
+  Registry reg;int s=reg.open(0);assert(s>=0);
+  Id id{};id[0]=42;uint8_t params[]={11,1,0,0,0,6};assert(!reg.add(s,id,params,sizeof params));
+  int listener=socket(AF_INET,SOCK_STREAM,0),client=socket(AF_INET,SOCK_STREAM,0);
+  assert(listener>=0&&client>=0);
+  sockaddr_in a{};a.sin_family=AF_INET;a.sin_addr.s_addr=htonl(INADDR_LOOPBACK);
+  socklen_t len=sizeof a;assert(!bind(listener,reinterpret_cast<sockaddr*>(&a),len)&&!listen(listener,1));
+  assert(!getsockname(listener,reinterpret_cast<sockaddr*>(&a),&len));
+  assert(!connect(client,reinterpret_cast<sockaddr*>(&a),len));
+  int peer=accept(listener,nullptr,nullptr);assert(peer>=0&&!reg.associate(client,id));
+  Bytes base;word(base,7,0x24);uint8_t out[512];size_t n=0;
+  assert(!reg.result(s,id,base,out,sizeof out,n,false)&&n>30);
+  pollfd notice{s,POLLIN,0};assert(poll(&notice,1,0)==0);
+  int ep=epoll_create1(EPOLL_CLOEXEC);assert(ep>=0);
+  uint32_t wanted=notes::read_closed|notes::disconnected;
+  epoll_event ev{};ev.events=notes::interest(true,wanted,0);assert(!epoll_ctl(ep,EPOLL_CTL_ADD,client,&ev));
+  assert(send(peer,"payload",7,0)==7&&!shutdown(peer,SHUT_WR));
+  assert(epoll_wait(ep,&ev,1,1000)==1&&(ev.events&EPOLLRDHUP)&&!(ev.events&EPOLLHUP));
+  bool established=true;assert(notes::transition(established,ev.events)==notes::read_closed);
+  assert(!(notes::interest(true,wanted,notes::read_closed)&EPOLLRDHUP));
+  reg.socket_changed(client);reg.tick();assert(poll(&notice,1,0)==0);
+  assert(!reg.result(s,id,base,out,sizeof out,n,false)&&n>30);
+  char bytes[8]{};assert(recv(client,bytes,7,MSG_WAITALL)==7&&!memcmp(bytes,"payload",7));
+  assert(recv(client,bytes,1,0)==0&&send(client,"x",1,0)==1&&recv(peer,bytes,1,0)==1&&bytes[0]=='x');
+  assert(!shutdown(client,SHUT_WR));
+  ev.events=notes::interest(true,wanted,notes::read_closed);assert(!epoll_ctl(ep,EPOLL_CTL_MOD,client,&ev));
+  assert(epoll_wait(ep,&ev,1,1000)==1&&(ev.events&EPOLLHUP));
+  assert(notes::transition(established,ev.events)&notes::disconnected);
+  reg.socket_changed(client);assert(poll(&notice,1,0)==1);
+  assert(!reg.result(s,id,base,out,sizeof out,n,true)&&n==30);
+  close(ep);close(peer);close(client);close(listener);close(s);
+ }
+ puts("PASS: 100 real TCP FIN transitions preserve assigned NECP endpoints and opposite-direction payload");
+}
 int main(){
+ check_tcp_fin();
  check_interface();
  check_tick();
  check_path();

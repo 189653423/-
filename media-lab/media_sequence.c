@@ -7,6 +7,7 @@
 #include <signal.h>
 #include <spawn.h>
 #include <stdio.h>
+#include <string.h>
 #include <sys/wait.h>
 #include <unistd.h>
 extern char **environ;
@@ -32,16 +33,19 @@ static int run(const char *binary,const char *file,const char *mode,const char *
  int status=0;while(waitpid(pid,&status,0)<0&&errno==EINTR){}
  return 1;
 }
-int main(void){
+int main(int argc,char **argv){
  setvbuf(stdout,NULL,_IONBF,0);
- // Preserve both mandatory default-native tests. The third is a
- // separate native-software diagnostic, not a way to pass either gate.
+ if(argc==2&&!strcmp(argv[1],"mp4-only")){
+  int result=run("/usr/local/bin/decodeprobe","/usr/local/share/idroid-media/clip.mp4","boot","/private/var/tmp/fast-mp4.log");
+  printf("fast-result=%d\n",result);return result;
+ }
+ if(argc!=1)return 2;
+ // Preserve both mandatory default-native tests. Software-only
+ // diagnostics have already passed and are not repeated on every boot.
  int raw=run("/usr/local/bin/rawdecode","/usr/local/share/idroid-media/clip.idh","boot","/private/var/tmp/raw-boot.log");
  sleep(3);
  int mp4=run("/usr/local/bin/decodeprobe","/usr/local/share/idroid-media/clip.mp4","boot","/private/var/tmp/decode-boot.log");
- sleep(3);
- int soft=run("/usr/local/bin/rawdecode","/usr/local/share/idroid-media/clip.idh","software","/private/var/tmp/software-boot.log");
- printf("native raw=%d native mp4=%d software diagnostic=%d\n",raw,mp4,soft);
+ printf("native raw=%d native mp4=%d\n",raw,mp4);
  if(raw||mp4)return 1;
  puts("done");return 0;
 }

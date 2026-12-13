@@ -83,8 +83,23 @@ int main(int argc,char** argv){@autoreleasepool{
  NSDictionary* attrs=@{(__bridge NSString*)kCVPixelBufferPixelFormatTypeKey:@(kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange)};
  VTDecompressionOutputCallbackRecord cb={decoded,NULL};
  puts("AVAssetReader started");
- int samples=0;CMSampleBufferRef sample;
+ int samples=0,markers=0;CMSampleBufferRef sample;
  while(samples<72&&(sample=[out copyNextSampleBuffer])){
+  CMItemCount count=CMSampleBufferGetNumSamples(sample);
+  CMFormatDescriptionRef fmt0=CMSampleBufferGetFormatDescription(sample);
+  size_t bytes=CMSampleBufferGetTotalSampleSize(sample);
+  if(!count&&!bytes&&!fmt0){
+   // CoreMedia emits zero-sample marker buffers for edit-list gaps and
+   // duration boundaries. They are not compressed video access units.
+   printf("Native empty sample marker %d status=%ld\n",++markers,(long)reader.status);
+   CFRelease(sample);
+   if(markers>128){puts("Excessive empty sample markers");return 1;}
+   continue;
+  }
+  if(!fmt0||count<=0||!bytes||!CMSampleBufferGetDataBuffer(sample)){
+   printf("Invalid compressed sample format=%p count=%ld bytes=%zu status=%ld\n",fmt0,(long)count,bytes,(long)reader.status);
+   CFRelease(sample);return 1;
+  }
   if(!session){
    CMFormatDescriptionRef fmt=CMSampleBufferGetFormatDescription(sample);
    if(!fmt){puts("Missing compressed sample format");CFRelease(sample);return 1;}
@@ -103,7 +118,7 @@ int main(int argc,char** argv){@autoreleasepool{
   if(failure)break;
  }
  if(session){VTDecompressionSessionFinishDelayedFrames(session);VTDecompressionSessionWaitForAsynchronousFrames(session);VTDecompressionSessionInvalidate(session);CFRelease(session);}
- printf("VideoToolbox compressed samples=%d decoded frames=%u distinct consecutive hashes=%u status=%d\n",samples,frames,distinct,(int)failure);
+ printf("VideoToolbox compressed samples=%d decoded frames=%u distinct consecutive hashes=%u status=%d markers=%d reader=%ld\n",samples,frames,distinct,(int)failure,markers,(long)reader.status);
  if(failure||frames<24||distinct<12)return 1;
  puts("done");return 0;
 }}

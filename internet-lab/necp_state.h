@@ -265,7 +265,11 @@ class Registry{
                  !getsockopt(fd,SOL_SOCKET,SO_TYPE,&type,&tn);
   if(connected&&type==SOCK_STREAM){
    tcp_info info{};socklen_t n=sizeof info;
-   connected=!getsockopt(fd,IPPROTO_TCP,TCP_INFO,&info,&n)&&info.tcpi_state==TCP_ESTABLISHED;
+   connected=!getsockopt(fd,IPPROTO_TCP,TCP_INFO,&info,&n)&&
+       (info.tcpi_state==TCP_ESTABLISHED||info.tcpi_state==TCP_CLOSE_WAIT||
+        info.tcpi_state==TCP_FIN_WAIT1||info.tcpi_state==TCP_FIN_WAIT2);
+   // A half-closed TCP flow still owns its assigned endpoints. A FIN
+   // cannot revoke route viability while its opposite direction is open.
   }
   close(fd);
   uint8_t local[28]{},remote[28]{};

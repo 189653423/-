@@ -1189,3 +1189,38 @@ edit("kernel/bsd.cpp",[
       (anon && !shared && !(flags & d::MAP_FIXED_) && !(prot & PROT_EXEC) && len >= (1ull << 30)))
     lflags |= MAP_NORESERVE;'''),
 ])
+
+
+# XNU distinguishes a peer FIN (NOTE_READCLOSED) from a full disconnect.
+# Sending NOTE_DISCONNECTED on EPOLLRDHUP aborts CFNetwork HTTP/1 responses
+# with -1005 even while response bytes are queued. Keep genuine terminal
+# notifications, never consume SO_ERROR, and avoid rearming an observed FIN.
+shutil.copyfile(here/"socket_notes.h",src/"kernel/socket_notes.h")
+edit("kernel/kevent.cpp",[
+    ('#include "tcp_readiness.h"', '#include "tcp_readiness.h"\n#include "socket_notes.h"'),
+    ('  bool sock_connected;  // EVFILT_SOCK: connect completed, now watching for disconnect',
+     '  bool sock_connected;  // EVFILT_SOCK: connect completed\n  uint32_t sock_reported;  // observed transitions, not repeated FIN wakeups'),
+    ('''    if (!k.sock_connected) return EPOLLOUT;
+    return (k.kev.fflags & 0x1000) ? EPOLLRDHUP : 0;''',
+     '''    return socket_notes::interest(k.sock_connected,k.kev.fflags,k.sock_reported);'''),
+    ('''          if (!k.sock_connected) {
+            bool failed = (events & (EPOLLERR | EPOLLHUP)) != 0;
+            k.fired = failed ? 0x1000 : 0x800;  // disconnected / connected
+            if (!failed) k.sock_connected = true;
+            if (!(k.kev.fflags & k.fired)) {
+              if (!failed && (k.kev.fflags & 0x1000)) k.in_epoll = true;
+              continue;
+            }
+          } else {
+            k.fired = 0x1000;  // disconnected
+            if (!(k.kev.fflags & k.fired)) continue;
+          }''',
+     '''          const uint32_t observed=socket_notes::transition(k.sock_connected,events);
+          k.fired=observed & k.kev.fflags & ~k.sock_reported;
+          k.sock_reported |= k.fired | (observed & socket_notes::disconnected);
+          if (!k.fired) {
+            // Do not spin on an unclassified persistent host EPOLLERR.
+            if (!(events & EPOLLERR) && epoll_events(k)) k.in_epoll=true;
+            continue;
+          }'''),
+])

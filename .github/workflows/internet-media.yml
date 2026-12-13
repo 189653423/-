@@ -53,6 +53,8 @@ jobs:
           xcrun --sdk iphoneos clang -arch arm64e -miphoneos-version-min=16.0 -O1 -Wall -Wextra "$GITHUB_WORKSPACE/media-lab/media_sequence.c" -o build/guest/media-sequence
           xcrun --sdk iphoneos clang -arch arm64e -miphoneos-version-min=16.0 -O1 -Wall -Wextra "$GITHUB_WORKSPACE/media-lab/threadprobe.c" -o build/guest/threadprobe
           xcrun --sdk iphoneos clang -arch arm64e -miphoneos-version-min=16.0 -O1 -Wall -Wextra "$GITHUB_WORKSPACE/media-lab/gigacage_probe.c" -o build/guest/gigacage-probe
+          xcrun --sdk iphoneos clang -arch arm64e -miphoneos-version-min=16.0 -O1 -Wall -Wextra "$GITHUB_WORKSPACE/media-lab/halfclose_probe.c" -o build/guest/halfclose-probe
+          xcrun --sdk iphoneos clang -arch arm64e -miphoneos-version-min=16.0 -O1 -fobjc-arc -framework Foundation "$GITHUB_WORKSPACE/media-lab/closeprobe.m" -o build/guest/closeprobe
           scripts/build-dns.sh
           python3 "$GITHUB_WORKSPACE/media-lab/instrument_installer.py" guest/installer/idroid-installd.m
           scripts/build-installer.sh
@@ -111,7 +113,7 @@ jobs:
           test "$(df --output=avail -BG "$IDROID_LOCAL_DIR" | tail -1 | tr -dc 0-9)" -ge 40
           mkdir -p build/guest
           tar -xf "$RUNNER_TEMP/media-artifact/media-guest.tar" -C build/guest
-          chmod 755 build/android/ikernel build/guest/jsprobe build/guest/launchprobe build/guest/idroid-dns build/guest/idroid-installd build/guest/decodeprobe build/guest/rawdecode build/guest/media-sequence build/guest/threadprobe build/guest/gigacage-probe
+          chmod 755 build/android/ikernel build/guest/jsprobe build/guest/launchprobe build/guest/idroid-dns build/guest/idroid-installd build/guest/decodeprobe build/guest/rawdecode build/guest/media-sequence build/guest/threadprobe build/guest/gigacage-probe build/guest/halfclose-probe build/guest/closeprobe
           scripts/build-fwprep.sh host
           curl -fsSL --retry 5 --retry-all-errors -C - -o "$IDROID_LOCAL_DIR/fw.ipsw" "$IPSW_URL"
           build/host/fwprep install -local-ipsw -firmware "$IDROID_LOCAL_DIR/firmware" -root "$IDROID_LOCAL_DIR/root" -ikernel "$PWD/build/android/ikernel" < "$IDROID_LOCAL_DIR/fw.ipsw" 2>&1 | grep -v '^progress ' | tail -60
@@ -180,7 +182,7 @@ jobs:
           rm -f "$root/private/var/idroid/home-ready"
           python3 "$GITHUB_WORKSPACE/media-lab/stage_job.py" "$root/System/Library/xpc/launchd.plist"
           test -s "$root/System/Library/Caches/idroid/registry.bin"
-          "$IK" --root "$root" --local-dns --log missing,load,vm,trap,caller --only videocodecd,com.apple.WebKit.WebContent,com.apple.WebKit.Networking,GuestWebProbe --guest-env OS_ACTIVITY_DT_MODE=1 --panel-port 27042 /sbin/launchd > "$RUNNER_TEMP/boot.log" 2>&1 &
+          "$IK" --root "$root" --local-dns --log missing,load --only videocodecd,com.apple.WebKit.WebContent,com.apple.WebKit.Networking,GuestWebProbe --guest-env OS_ACTIVITY_DT_MODE=1 --panel-port 27042 /sbin/launchd > "$RUNNER_TEMP/boot.log" 2>&1 &
           boot=$!
           trap 'dkill; kill "$boot" "$(cat "$RUNNER_TEMP/server.pid")" 2>/dev/null || true' EXIT
           # Collect real guest stacks during a stall, without touching unrelated host processes.
@@ -288,7 +290,7 @@ jobs:
           test "$(df --output=avail -BG "$IDROID_LOCAL_DIR" | tail -1 | tr -dc 0-9)" -ge 40
           mkdir -p build/guest
           tar -xf "$RUNNER_TEMP/media-artifact/media-guest.tar" -C build/guest
-          chmod 755 build/android/ikernel build/guest/jsprobe build/guest/launchprobe build/guest/idroid-dns build/guest/idroid-installd build/guest/decodeprobe build/guest/rawdecode build/guest/media-sequence build/guest/threadprobe build/guest/gigacage-probe
+          chmod 755 build/android/ikernel build/guest/jsprobe build/guest/launchprobe build/guest/idroid-dns build/guest/idroid-installd build/guest/decodeprobe build/guest/rawdecode build/guest/media-sequence build/guest/threadprobe build/guest/gigacage-probe build/guest/halfclose-probe build/guest/closeprobe
           scripts/build-fwprep.sh host
           curl -fsSL --retry 5 --retry-all-errors -C - -o "$IDROID_LOCAL_DIR/fw.ipsw" "$IPSW_URL"
           build/host/fwprep install -local-ipsw -firmware "$IDROID_LOCAL_DIR/firmware" -root "$IDROID_LOCAL_DIR/root" -ikernel "$PWD/build/android/ikernel" < "$IDROID_LOCAL_DIR/fw.ipsw" 2>&1 | grep -v '^progress ' | tail -60
@@ -299,7 +301,13 @@ jobs:
           cd "$RUNNER_TEMP/idroid-src"
           timeout 45 scripts/run.sh /usr/local/bin/gigacage-probe 2>&1 | tee "$RUNNER_TEMP/gigacage.log"
           grep -q '^done$' "$RUNNER_TEMP/gigacage.log"
-      - name: Fast real MP4 test without waiting for SpringBoard
+      - name: Verify native TCP FIN notification and remaining payload
+        run: |
+          set -euxo pipefail
+          cd "$RUNNER_TEMP/idroid-src"
+          timeout 45 scripts/run.sh /usr/local/bin/halfclose-probe 2>&1 | tee "$RUNNER_TEMP/halfclose.log"
+          grep -q '^done$' "$RUNNER_TEMP/halfclose.log"
+      - name: Fast real MP4 and HTTP tests without waiting for SpringBoard
         run: |
           set -euxo pipefail
           cd "$RUNNER_TEMP/idroid-src"
@@ -309,26 +317,40 @@ jobs:
           dput build/android/ikernel "$IK"
           scripts/prepare-data.sh
           install -D -m 0755 build/guest/decodeprobe "$root/usr/local/bin/decodeprobe"
+          install -D -m 0755 build/guest/media-sequence "$root/usr/local/bin/media-sequence"
+          install -D -m 0755 build/guest/closeprobe "$root/usr/local/bin/closeprobe"
           install -D -m 0755 build/guest/idroid-dns "$root/usr/libexec/idroid-dns"
           build/host/fwprep job -root "$root"
           mkdir -p "$root/usr/local/share/idroid-media"
           if ! command -v ffmpeg >/dev/null; then sudo apt-get update -qq; sudo apt-get install -y --no-install-recommends ffmpeg; fi
           ffmpeg -hide_banner -loglevel error -f lavfi -i testsrc2=size=320x180:rate=24 -t 6 -c:v libx264 -pix_fmt yuv420p -g 24 -bf 0 -x264-params aud=1 -movflags +faststart -an "$root/usr/local/share/idroid-media/clip.mp4"
+          python3 "$GITHUB_WORKSPACE/media-lab/server.py" "$root/usr/local/share/idroid-media" > "$RUNNER_TEMP/fast-server.log" 2>&1 &
+          server=$!
+          trap 'dkill; kill "$server" 2>/dev/null || true' EXIT
+          for i in $(seq 1 30); do if curl -fsS http://127.0.0.1:38080/close-test; then break; fi; sleep .1; done
           python3 "$GITHUB_WORKSPACE/media-lab/stage_fast.py" "$root/System/Library/xpc/launchd.plist"
-          "$IK" --root "$root" --local-dns --log missing,load,trap,caller --only decodeprobe,mediaplaybackd --panel-port 27042 /sbin/launchd > "$RUNNER_TEMP/fast-boot.log" 2>&1 &
+          "$IK" --root "$root" --local-dns --log missing,load,trap --only decodeprobe,closeprobe --panel-port 27042 /sbin/launchd > "$RUNNER_TEMP/fast-boot.log" 2>&1 &
           boot=$!
-          trap 'dkill; kill "$boot" 2>/dev/null || true' EXIT
-          for i in $(seq 1 90); do
-            if grep -q '^done$' "$root/private/var/tmp/fast-mp4.log" 2>/dev/null; then break; fi
-            sleep 2
+          trap 'dkill; kill "$boot" "$server" 2>/dev/null || true' EXIT
+          for i in $(seq 1 120); do
+            if grep -q '^fast-result=' "$root/private/var/tmp/fast-sequence.log" 2>/dev/null &&
+               grep -q '^http-result=' "$root/private/var/tmp/fast-http.log" 2>/dev/null; then break; fi
+            sleep 1
           done
           for name in decodeprobe mediaplaybackd; do
             for pid in $(pgrep -x "$name" || true); do
               if [ "$(readlink "/proc/$pid/exe" 2>/dev/null)" = "$IK" ]; then kill -30 "$pid" || true; fi
             done
           done
-          cp "$root/private/var/tmp/fast-mp4.log" "$RUNNER_TEMP/fast-mp4.log"
-          grep -q '^done$' "$RUNNER_TEMP/fast-mp4.log"
+          status=0
+          for f in fast-mp4 fast-sequence fast-http; do
+            cp "$root/private/var/tmp/$f.log" "$RUNNER_TEMP/$f.log" || status=1
+          done
+          grep -q '^fast-result=0$' "$RUNNER_TEMP/fast-sequence.log" || status=1
+          grep -q '^done$' "$RUNNER_TEMP/fast-mp4.log" || status=1
+          grep -q '^http-result=0$' "$RUNNER_TEMP/fast-http.log" || status=1
+          grep -q '^done$' "$RUNNER_TEMP/fast-http.log" || status=1
+          exit "$status"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -336,5 +358,9 @@ jobs:
           path: |
             ${{ runner.temp }}/gigacage.log
             ${{ runner.temp }}/fast-mp4.log
+            ${{ runner.temp }}/fast-sequence.log
+            ${{ runner.temp }}/fast-http.log
+            ${{ runner.temp }}/fast-server.log
+            ${{ runner.temp }}/halfclose.log
             ${{ runner.temp }}/fast-boot.log
           if-no-files-found: warn
