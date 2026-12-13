@@ -3,6 +3,7 @@
 #import <VideoToolbox/VideoToolbox.h>
 #include <stdio.h>
 #include <stdint.h>
+#include <unistd.h>
 static unsigned frames,distinct;
 static uint64_t previous;
 static OSStatus failure;
@@ -24,7 +25,13 @@ static void decoded(void* ref,void* source,OSStatus status,VTDecodeInfoFlags fla
 }
 static uint32_t word(const uint8_t* p){return (uint32_t)p[0]<<24|(uint32_t)p[1]<<16|(uint32_t)p[2]<<8|p[3];}
 int main(int argc,char** argv){@autoreleasepool{
- if(argc!=2)return 2;
+ setvbuf(stdout,NULL,_IONBF,0);
+ if(argc==3&&!strcmp(argv[2],"boot")) {
+  // Avoid racing the initial boot. Actual Mach services are looked up
+  // by AVFoundation/VideoToolbox; no fabricated readiness or output.
+  for(int n=0;n<60&&access("/private/var/idroid/home-ready",F_OK);++n)sleep(2);
+  puts("booted guest media probe starting");
+ }else if(argc!=2)return 2;
  NSData* file=[NSData dataWithContentsOfFile:[NSString stringWithUTF8String:argv[1]]];
  if(file.length<16||file.length>16*1024*1024){puts("Bad fixture file");return 1;}
  const uint8_t* p=file.bytes;size_t left=file.length;

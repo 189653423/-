@@ -4,6 +4,7 @@
 #import <VideoToolbox/VideoToolbox.h>
 #include <stdio.h>
 #include <stdint.h>
+#include <unistd.h>
 static unsigned frames,distinct;
 static uint64_t previous;
 static OSStatus failure;
@@ -24,7 +25,13 @@ static void decoded(void* ref,void* source,OSStatus status,VTDecodeInfoFlags fla
  CVPixelBufferUnlockBaseAddress(image,kCVPixelBufferLock_ReadOnly);
 }
 int main(int argc,char** argv){@autoreleasepool{
- if(argc!=2)return 2;
+ setvbuf(stdout,NULL,_IONBF,0);
+ if(argc==3&&!strcmp(argv[2],"boot")) {
+  // Avoid racing the initial boot. Actual Mach services are looked up
+  // by AVFoundation/VideoToolbox; no fabricated readiness or output.
+  for(int n=0;n<60&&access("/private/var/idroid/home-ready",F_OK);++n)sleep(2);
+  puts("booted guest media probe starting");
+ }else if(argc!=2)return 2;
  AVURLAsset* asset=[AVURLAsset URLAssetWithURL:[NSURL fileURLWithPath:@(argv[1])] options:nil];
  NSArray<AVAssetTrack*>* tracks=[asset tracksWithMediaType:AVMediaTypeVideo];
  if(!tracks.count){puts("No video track");return 1;}

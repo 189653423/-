@@ -51,7 +51,11 @@ jobs:
           xcrun --sdk iphoneos clang -arch arm64e -miphoneos-version-min=16.0 -O1 -fobjc-arc -framework Foundation -framework AVFoundation -framework VideoToolbox -framework CoreMedia -framework CoreVideo "$GITHUB_WORKSPACE/media-lab/decodeprobe.m" -o build/guest/decodeprobe
           xcrun --sdk iphoneos clang -arch arm64e -miphoneos-version-min=16.0 -O1 -fobjc-arc -framework Foundation -framework VideoToolbox -framework CoreMedia -framework CoreVideo "$GITHUB_WORKSPACE/media-lab/rawdecode.m" -o build/guest/rawdecode
           scripts/build-dns.sh
+          scripts/build-installer.sh
+          scripts/build-audio.sh
           cp build/guest-dns/idroid-dns build/guest/
+          cp build/guest-installer/idroid-installd build/guest/
+          cp -a build/guest-audio/iDroidAudio.driver build/guest/
           tar -cf "$RUNNER_TEMP/media-guest.tar" -C build/guest .
       - uses: actions/upload-artifact@v4
         with:
@@ -98,7 +102,7 @@ jobs:
           test "$(df --output=avail -BG "$IDROID_LOCAL_DIR" | tail -1 | tr -dc 0-9)" -ge 40
           mkdir -p build/guest
           tar -xf "$RUNNER_TEMP/media-artifact/media-guest.tar" -C build/guest
-          chmod 755 build/android/ikernel build/guest/jsprobe build/guest/launchprobe build/guest/idroid-dns
+          chmod 755 build/android/ikernel build/guest/jsprobe build/guest/launchprobe build/guest/idroid-dns build/guest/idroid-installd build/guest/decodeprobe build/guest/rawdecode
           scripts/build-fwprep.sh host
           curl -fsSL --retry 5 --retry-all-errors -C - -o "$IDROID_LOCAL_DIR/fw.ipsw" "$IPSW_URL"
           build/host/fwprep install -local-ipsw -firmware "$IDROID_LOCAL_DIR/firmware" -root "$IDROID_LOCAL_DIR/root" -ikernel "$PWD/build/android/ikernel" < "$IDROID_LOCAL_DIR/fw.ipsw" 2>&1 | grep -v '^progress ' | tail -60
@@ -156,21 +160,33 @@ jobs:
           cd "$RUNNER_TEMP/idroid-src"
           root="$IDROID_LOCAL_DIR/root"
           mkdir -p "$root/usr/libexec" "$root/usr/local/bin" "$root/Applications"
-          cp build/guest/idroid-dns "$root/usr/libexec/idroid-dns"
-          cp build/guest/launchprobe "$root/usr/local/bin/"
-          cp -a build/guest/GuestWebProbe.app "$root/Applications/"
+          cp build/guest/idroid-dns build/guest/idroid-installd "$root/usr/libexec/"
+          cp build/guest/launchprobe build/guest/decodeprobe build/guest/rawdecode "$root/usr/local/bin/"
+          mkdir -p "$root/Library/Audio/Plug-Ins/HAL"
+          cp -a build/guest/iDroidAudio.driver "$root/Library/Audio/Plug-Ins/HAL/"
           . scripts/device.sh
           dkill
           dput build/android/ikernel "$IK"
           scripts/prepare-data.sh
+          build/host/fwprep job -root "$root"
+          inbox="$root/private/var/mobile/Media/iDroidInbox"
+          mkdir -p "$inbox/web-probe/Payload" "$root/private/var/idroid/install-jobs"
+          cp -a build/guest/GuestWebProbe.app "$inbox/web-probe/Payload/"
+          printf 'web-probe\n' > "$root/private/var/idroid/install-jobs/web-probe"
+          rm -f "$root/private/var/idroid/home-ready"
           python3 "$GITHUB_WORKSPACE/media-lab/stage_job.py" "$root/System/Library/xpc/launchd.plist"
-          ls -l "$root/usr/local/bin/launchprobe" "$root/Applications/GuestWebProbe.app/GuestWebProbe"
           test -s "$root/System/Library/Caches/idroid/registry.bin"
           "$IK" --root "$root" --local-dns --log missing,load --panel-port 27042 /sbin/launchd > "$RUNNER_TEMP/boot.log" 2>&1 &
           boot=$!
           trap 'dkill; kill "$boot" "$(cat "$RUNNER_TEMP/server.pid")" 2>/dev/null || true' EXIT
           status=0
           python3 "$GITHUB_WORKSPACE/media-lab/await_report.py" "$root" "$RUNNER_TEMP/web-report.json" || status=$?
+          for f in decode-boot raw-boot; do
+            cp "$root/private/var/tmp/$f.log" "$RUNNER_TEMP/$f.log" 2>/dev/null || true
+            grep -q '^done$' "$RUNNER_TEMP/$f.log" || status=1
+          done
+          cp "$inbox/.results/web-probe" "$RUNNER_TEMP/install-receipt.log" 2>/dev/null || true
+          cp "$root/private/var/idroid/home-ready" "$RUNNER_TEMP/home-ready.log" 2>/dev/null || true
           ps -eo pid,ppid,stat,args | grep -E "ikernel|launchprobe|GuestWebProbe" | tail -100 > "$RUNNER_TEMP/guest-processes.log" || true
           cp "$root/private/var/tmp/webprobe-launch.log" "$RUNNER_TEMP/launcher.log" 2>/dev/null || true
           exit "$status"
@@ -178,8 +194,8 @@ jobs:
         if: always()
         run: |
           test '${{ steps.js.outcome }}' = success
-          test '${{ steps.decode.outcome }}' = success
-          test '${{ steps.raw.outcome }}' = success
+          # Standalone probes are diagnostics; the same binaries must also
+          # complete under the actual guest launchd with system services.
           test '${{ steps.web.outcome }}' = success
       - uses: actions/upload-artifact@v4
         if: always()
@@ -192,6 +208,10 @@ jobs:
             ${{ runner.temp }}/web-report.json
             ${{ runner.temp }}/decode.log
             ${{ runner.temp }}/raw.log
+            ${{ runner.temp }}/decode-boot.log
+            ${{ runner.temp }}/raw-boot.log
+            ${{ runner.temp }}/install-receipt.log
+            ${{ runner.temp }}/home-ready.log
             ${{ runner.temp }}/launcher.log
             ${{ runner.temp }}/guest-processes.log
           if-no-files-found: warn
