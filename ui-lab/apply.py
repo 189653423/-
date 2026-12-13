@@ -185,3 +185,24 @@ for name, dest in [("TouchSlots.java","app/src/dev/idroid/panel"),("TouchSlotsTe
     p=src/dest/name
     if p.exists(): raise RuntimeError(f"refuse overwrite {p}")
     shutil.copyfile(here/name,p)
+
+
+# WidgetKit ControlAction requires chronod before its first request, as the
+# upstream firmware preparation documents. Repair the active cache even if
+# its migration stamp is current, without touching unrelated jobs.
+edit("tools/fwprep/launchd.go", [
+    ("""	if !ownJobs(root, lds) {
+		return nil
+	}""",
+     """	uiChanged, err := ensureUIControlJob(cachePath, lds)
+	if err != nil {
+		return err
+	}
+	if !ownJobs(root, lds) && !uiChanged {
+		return nil
+	}"""),
+])
+for name in ["ui_control_job.go","ui_control_job_test.go"]:
+    p=src/"tools/fwprep"/name
+    if p.exists(): raise RuntimeError(f"refuse overwrite {p}")
+    shutil.copyfile(here/name,p)
