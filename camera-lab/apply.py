@@ -493,3 +493,43 @@ for name,dest in [("camera_linear_layout.h","kernel"),("camera_linear_layout_tes
     p=src/dest/name
     if p.exists(): raise RuntimeError(f"refuse overwrite {p}")
     shutil.copyfile(here/name,p)
+
+
+# During a size change the display thread uses the previous Java layout
+# until its posted callback runs. Never stretch a new buffer into an old
+# aspect ratio. Keep the existing watch case projection unchanged.
+edit("app/src/dev/idroid/panel/DisplayLink.java",[
+    ("int width, int height, boolean on) {\n        if (view == owner) setPanel(left, top, width, height, on);",
+     "int width, int height, boolean on, boolean preserveAspect) {\n        if (view == owner) setPanel(left, top, width, height, on, preserveAspect);"),
+    ("private static native void setPanel(int left, int top, int width, int height, boolean on);",
+     "private static native void setPanel(int left, int top, int width, int height, boolean on, boolean preserveAspect);"),
+])
+edit("app/src/dev/idroid/panel/PanelView.java",[
+    ("DisplayLink.panel(this, l, t, w, h, panelOn);",
+     "DisplayLink.panel(this, l, t, w, h, panelOn, !watch);"),
+])
+edit("app/jni/display.c",[
+    ("static int g_left, g_top, g_width, g_height;  // the panel's rectangle on the surface",
+     '''#include "display_aspect.h"
+static int g_left, g_top, g_width, g_height;  // the panel's rectangle on the surface
+static int g_preserve_aspect;'''),
+    ("    ARect dest = {g_left, g_top, g_left + g_width, g_top + g_height};\n    if (g_width > 0 && g_height > 0)",
+     '''    struct IDroidAspectRect fitted = idroid_display_aspect(g_left, g_top, g_width, g_height,
+                                                         width, height, g_preserve_aspect);
+    ARect dest = {fitted.left, fitted.top, fitted.right, fitted.bottom};
+    if (fitted.right > fitted.left && fitted.bottom > fitted.top)'''),
+    ("jint width, jint height, jboolean on) {",
+     "jint width, jint height, jboolean on, jboolean preserveAspect) {"),
+    ("  g_left = left, g_top = top, g_width = width, g_height = height;\n  g_shown = on;",
+     "  g_left = left, g_top = top, g_width = width, g_height = height;\n  g_preserve_aspect = preserveAspect;\n  g_shown = on;"),
+    ("      ARect dest = {g_left, g_top, g_left + g_width, g_top + g_height};\n      ASurfaceTransaction_setGeometry(t, g_layer->control, &source, &dest, ANATIVEWINDOW_TRANSFORM_IDENTITY);",
+     '''      struct IDroidAspectRect fitted = idroid_display_aspect(g_left, g_top, g_width, g_height,
+                                                           g_frame_width, g_frame_height, g_preserve_aspect);
+      ARect dest = {fitted.left, fitted.top, fitted.right, fitted.bottom};
+      if (fitted.right > fitted.left && fitted.bottom > fitted.top)
+        ASurfaceTransaction_setGeometry(t, g_layer->control, &source, &dest, ANATIVEWINDOW_TRANSFORM_IDENTITY);'''),
+])
+for name,dest in [("display_aspect.h","app/jni"),("display_aspect_test.c","tests/host")]:
+    p=src/dest/name
+    if p.exists(): raise RuntimeError(f"refuse overwrite {p}")
+    shutil.copyfile(here/name,p)
