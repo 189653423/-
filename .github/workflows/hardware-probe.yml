@@ -1,0 +1,38 @@
+name: Standalone hardware probe APK
+on:
+  push:
+    branches: [hardware-probe]
+    paths: ['hardware-probe/**', '.github/workflows/hardware-probe.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compile and sign standalone Android probe
+        shell: bash
+        run: |
+          set -euxo pipefail
+          cd hardware-probe
+          bt="$ANDROID_HOME/build-tools/$(ls "$ANDROID_HOME/build-tools" | sort -V | tail -1)"
+          jar="$ANDROID_HOME/platforms/android-36/android.jar"
+          if [ ! -f "$jar" ]; then "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-36"; fi
+          mkdir -p build/classes build/dex
+          javac --release 8 -Xlint:deprecation -cp "$jar" -d build/classes $(find src -name '*.java')
+          "$bt/d8" --min-api 28 --lib "$jar" --output build/dex $(find build/classes -name '*.class')
+          "$bt/aapt2" link -I "$jar" --manifest AndroidManifest.xml -o build/unsigned.apk
+          (cd build/dex && zip -q ../unsigned.apk classes.dex)
+          "$bt/zipalign" -f -p 4 build/unsigned.apk build/aligned.apk
+          keytool -genkeypair -keystore build/probe.jks -storepass android -keypass android -alias probe -keyalg RSA -keysize 2048 -validity 3650 -dname "CN=iDroid Hardware Probe"
+          "$bt/apksigner" sign --ks build/probe.jks --ks-pass pass:android --key-pass pass:android --out build/iDroid-Hardware-Probe.apk build/aligned.apk
+          "$bt/apksigner" verify --verbose build/iDroid-Hardware-Probe.apk
+          "$bt/aapt2" dump badging build/iDroid-Hardware-Probe.apk
+          sha256sum build/iDroid-Hardware-Probe.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: iDroid-Hardware-Probe
+          path: hardware-probe/build/iDroid-Hardware-Probe.apk
+          if-no-files-found: error
