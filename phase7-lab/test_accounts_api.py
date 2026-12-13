@@ -26,10 +26,12 @@ class EvidenceTests(unittest.TestCase):
 
     def test_missing_each_required_marker(self):
         for i in range(len(GOOD)):
-            if i == 4:
-                continue  # Nonexistent lookup may return a genuine error.
             with self.subTest(i=i):
                 self.assertFalse(evaluate(GOOD[:i] + GOOD[i+1:])["passed"])
+
+    def test_missing_account_denial(self):
+        denied = [line if line != GOOD[4] else "missing-account error-domain=ACErrorDomain error-code=7" for line in GOOD]
+        self.assertFalse(evaluate(denied)["passed"])
 
     def test_duplicate(self):
         self.assertFalse(evaluate(GOOD[:-1]+[GOOD[2], GOOD[-1]])["passed"])
