@@ -268,3 +268,116 @@ for name,dest in [("network_policy.h","kernel"),("network_policy_test.cpp","test
     p=src/dest/name
     if p.exists(): raise RuntimeError(f"refuse overwrite {p}")
     shutil.copyfile(here/name,p)
+
+
+# Publish actual IPv6 addresses and default route from Android, matching the
+# kernel's selected source before using prefix/gateway. Keep v4 file ABI.
+edit("app/src/dev/idroid/panel/NetworkLink.java",[
+    ("import java.net.Inet4Address;", "import java.net.Inet4Address;\nimport java.net.Inet6Address;"),
+    ("    private void write(LinkProperties properties) {",'''    private void write(LinkProperties properties) {
+        write6(properties);
+        write4(properties);
+    }
+
+    private void write6(LinkProperties properties) {
+        File target = new File(file.getParentFile(), "network-v6");
+        File tmp = new File(file.getParentFile(), "network-v6.tmp");
+        try {
+            try (DataOutputStream out = new DataOutputStream(new FileOutputStream(tmp))) {
+                if (properties != null) {
+                    byte[] gateway = new byte[16];
+                    boolean hasDefault = false;
+                    for (RouteInfo r : properties.getRoutes()) {
+                        if (r.isDefaultRoute() && r.getDestination().getAddress() instanceof Inet6Address) {
+                            hasDefault = true;
+                            if (r.getGateway() instanceof Inet6Address) gateway = r.getGateway().getAddress();
+                            break;
+                        }
+                    }
+                    for (LinkAddress a : properties.getLinkAddresses()) {
+                        if (!(a.getAddress() instanceof Inet6Address) || a.getAddress().isLinkLocalAddress() ||
+                            a.getAddress().isAnyLocalAddress() || a.getAddress().isLoopbackAddress()) continue;
+                        out.write(a.getAddress().getAddress());
+                        out.write(gateway);
+                        out.writeInt(a.getPrefixLength());
+                        out.writeInt(hasDefault ? 1 : 0);
+                    }
+                }
+            }
+            if (!tmp.renameTo(target)) throw new IOException("Cannot publish IPv6 routes");
+        } catch (IOException e) {
+            tmp.delete();
+            target.delete();
+            Log.w("iDroid", "Cannot update network-v6", e);
+        }
+    }
+
+    private void write4(LinkProperties properties) {'''),
+])
+edit("kernel/bsd_if.cpp",[
+    ('#include "darwin.h"', '#include "darwin.h"\n#include "network_v6.h"'),
+    ('''Sys read_blob(const void* data, uint64_t len, uint64_t oldp, uint64_t oldlenp) {''',
+     '''network_v6::Info net_if_info6() {
+  network_v6::Info info{};
+  int fd = socket(AF_INET6, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+  if (fd < 0) return info;
+  sockaddr_in6 dest{}, source{};
+  dest.sin6_family = AF_INET6;
+  dest.sin6_port = htons(80);
+  const uint8_t address[16] = {0x20,1,0x0d,0xb8,0,0,0,0,0,0,0,0,0,0,0,1};
+  memcpy(&dest.sin6_addr, address, 16);
+  socklen_t len = sizeof source;
+  bool selected = !connect(fd, reinterpret_cast<sockaddr*>(&dest), sizeof dest) &&
+                  !getsockname(fd, reinterpret_cast<sockaddr*>(&source), &len);
+  close(fd);
+  if (!selected || IN6_IS_ADDR_UNSPECIFIED(&source.sin6_addr) ||
+      IN6_IS_ADDR_LINKLOCAL(&source.sin6_addr) || IN6_IS_ADDR_LOOPBACK(&source.sin6_addr)) return info;
+  char file[path::kMax + 32];
+  snprintf(file, sizeof file, "%s/../network-v6", path::root());
+  if (FILE* f = fopen(file, "rb")) {
+    uint8_t entry[40];
+    while (fread(entry, sizeof entry, 1, f) == 1) {
+      if (network_v6::decode(entry, source.sin6_addr.s6_addr, info)) break;
+    }
+    fclose(f);
+  }
+  return info;
+}
+
+Sys read_blob(const void* data, uint64_t len, uint64_t oldp, uint64_t oldlenp) {'''),
+    ('''  out.reserve(512);
+  auto append_if''',
+     '''  out.reserve(768);
+  const auto info6 = net_if_info6();
+  auto append_if'''),
+    ('''  append_if(4, "en0", 0x06 /* IFT_ETHER */, info.flags(), 1500, kEn0Mac, 6,''',
+     '''  if ((af == 0 || af == 30) && (!idx_filter || idx_filter == 1)) {
+    network_v6::Info loop{};
+    loop.valid = true; loop.address[15] = 1; loop.prefix = 128;
+    network_v6::append_address(out, 1, loop);
+  }
+  append_if(4, "en0", 0x06 /* IFT_ETHER */, info6.valid ? 0x8863 : info.flags(), 1500, kEn0Mac, 6,'''),
+    ('''            info.addr != 0, info.addr, info.mask, info.mask != UINT32_MAX);
+
+  return read_blob(out.data(), out.size(), oldp, oldlenp);''',
+     '''            info.addr != 0, info.addr, info.mask, info.mask != UINT32_MAX);
+  if ((af == 0 || af == 30) && (!idx_filter || idx_filter == 4) && info6.valid)
+    network_v6::append_address(out, 4, info6);
+
+  return read_blob(out.data(), out.size(), oldp, oldlenp);'''),
+    ('''    put_sin(gw + gwlen, 0);              // NETMASK: 0.0.0.0
+  }
+  return read_blob(out.data(), out.size(), oldp, oldlenp);''',
+     '''    put_sin(gw + gwlen, 0);              // NETMASK: 0.0.0.0
+  }
+  if (af == 0 || af == 30) {
+    const auto info6 = net_if_info6();
+    if (info6.valid && info6.has_default)
+      network_v6::append_route(out, info6, op, flags_arg);
+  }
+  return read_blob(out.data(), out.size(), oldp, oldlenp);'''),
+])
+for name,dest in [("network_v6.h","kernel"),("network_v6_test.cpp","tests/host")]:
+    p=src/dest/name
+    if p.exists(): raise RuntimeError(f"refuse overwrite {p}")
+    shutil.copyfile(here/name,p)
