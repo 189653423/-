@@ -66,15 +66,16 @@ def stage(root, baseline=False, functional=False):
         "StandardErrorPath": "/private/var/tmp/phase7-account-startup.log",
     }
     if functional:
-        api_label = "dev.idroid.phase7.accounts-api"
-        if any(isinstance(j, dict) and j.get("Label") == api_label for j in jobs.values()):
-            raise ValueError("account API job already staged")
-        jobs["/System/Library/LaunchDaemons/" + api_label + ".plist"] = {
-            "Label": api_label, "UserName": "mobile", "RunAtLoad": True, "ProcessType": "Background",
-            "ProgramArguments": ["/usr/local/bin/accounts-api"],
-            "StandardOutPath": "/private/var/tmp/phase7-accounts-api.log",
-            "StandardErrorPath": "/private/var/tmp/phase7-accounts-api.log",
-        }
+        for mode in ("known-type", "missing-account", "enumeration"):
+            api_label = "dev.idroid.phase7.accounts-api." + mode
+            if any(isinstance(j, dict) and j.get("Label") == api_label for j in jobs.values()):
+                raise ValueError(f"{api_label}: already staged")
+            log = "/private/var/tmp/phase7-accounts-api-" + mode + ".log"
+            jobs["/System/Library/LaunchDaemons/" + api_label + ".plist"] = {
+                "Label": api_label, "UserName": "mobile", "RunAtLoad": True, "ProcessType": "Background",
+                "ProgramArguments": ["/usr/local/bin/accounts-api", mode],
+                "StandardOutPath": log, "StandardErrorPath": log,
+            }
     out = root / MANIFEST
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(json.dumps(manifest, indent=2, sort_keys=True))
