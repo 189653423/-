@@ -770,3 +770,17 @@ edit("kernel/bsd_net.cpp",[
     ('''      if (!getpeername(fd, reinterpret_cast<sockaddr*>(&peer), &size)) value = kInterfaceIndex;''',
      '''      if (!getpeername(fd, reinterpret_cast<sockaddr*>(&peer), &size)) value = loopback(peer) ? 1 : kInterfaceIndex;'''),
 ])
+
+
+# IP_OUT_IF is the actual selected guest interface; the inherited HTTP
+# fixture connects to 127.0.0.1 and must expect lo0, not the default en0.
+# Keep the assertion and the subsequent HTTP response check mandatory.
+edit("tests/guest/network.c",[
+    ('''  if (getsockopt(fd, IPPROTO_IP, ip_out_if, &index, &len) || len != sizeof index || index != 4) return 1;''',
+     '''  unsigned loop_index = if_nametoindex("lo0");
+  if (!loop_index || getsockopt(fd, IPPROTO_IP, ip_out_if, &index, &len) ||
+      len != sizeof index || index != (int)loop_index) {
+    fprintf(stderr, "loopback IP_OUT_IF: actual=%d expected=%u\\n", index, loop_index);
+    return 1;
+  }'''),
+])
