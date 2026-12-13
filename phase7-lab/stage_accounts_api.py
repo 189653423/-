@@ -66,7 +66,7 @@ def stage(root, baseline=False, functional=False):
         "StandardErrorPath": "/private/var/tmp/phase7-account-startup.log",
     }
     if functional:
-        for mode in ("known-type", "missing-account", "enumeration"):
+        for mode in ("known-type", "missing-account", "enumeration", "unknown-type"):
             api_label = "dev.idroid.phase7.accounts-api." + mode
             if any(isinstance(j, dict) and j.get("Label") == api_label for j in jobs.values()):
                 raise ValueError(f"{api_label}: already staged")
