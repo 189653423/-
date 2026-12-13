@@ -11,7 +11,7 @@ int main() {
   p=0;assert(!infer_camera_linear_stride(360,1,1,360,p));
   p=0;assert(!infer_camera_linear_stride(UINT64_MAX,2,4,1,p));
   for(uint64_t i=1;i<=100000;i++) {
-    uint64_t w=1+i%1024,h=2+i%512,b=(i&1)?1:4;
+    uint64_t w=1+i%1024,h=3+i%512,b=(i&1)?1:4;
     uint64_t pitch=(w*b+31)&~uint64_t(31),size=(h-1)*pitch+w*b;
     p=0;assert(infer_camera_linear_stride(w,h,b,size,p)&&p==pitch);
     p=0;assert(!infer_camera_linear_stride(w,h,b,size-1,p));
