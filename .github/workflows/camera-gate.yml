@@ -67,6 +67,8 @@ jobs:
           java -cp "$out/classes" dev.idroid.panel.TouchSlotsTest
           javac --release 8 -Xlint:-options -d "$out/classes" app/src/dev/idroid/panel/CameraPlaneCopy.java tests/host/CameraPlaneCopyTest.java
           java -cp "$out/classes" dev.idroid.panel.CameraPlaneCopyTest
+          javac --release 8 -Xlint:-options -d "$out/classes" app/src/dev/idroid/panel/CameraPreviewCredit.java tests/host/CameraPreviewCreditTest.java
+          java -cp "$out/classes" dev.idroid.panel.CameraPreviewCreditTest
           bash scripts/test-stability-host.sh
   icon-metadata:
     strategy:
@@ -101,3 +103,16 @@ jobs:
           if [ ! -d "$ANDROID_NDK" ]; then "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;29.0.14206865"; fi
           scripts/build.sh
           test -s build/android/ikernel
+
+  guest-camera:
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - run: bash staging/materialize.sh "$RUNNER_TEMP/idroid-src"
+      - name: Compile real arm64e guest camera provider, no APK
+        run: |
+          cd "$RUNNER_TEMP/idroid-src"
+          xcrun --sdk iphoneos --show-sdk-version
+          scripts/build-camera.sh
+          test -s build/camera/ISP.mediacapture

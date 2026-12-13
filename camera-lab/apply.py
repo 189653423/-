@@ -103,3 +103,79 @@ for name,dest in [("motion_timestamp.h","kernel"),("motion_timestamp_test.cpp","
     p=src/dest/name
     if p.exists(): raise RuntimeError(f"refuse overwrite {p}")
     shutil.copyfile(here/name,p)
+
+
+# v3 uses the v2 clock handshake plus a one-byte receipt after the guest
+# reads an entire preview. One preview may be waiting in transport while
+# the consumer converts the previous one; never queue additional previews.
+# Still capture bypasses the preview window. v1/v2 remain wire compatible.
+edit("kernel/bsd.cpp",[
+    ("if (stream == 9 || stream == 11) {", "if (stream == 9 || stream == 11 || stream == 13 || stream == 15) {"),
+    ('  if (!strcmp(host_path, "/dev/idroid-camera-front-stream-v2")) return open_camera(lflags, 11);',
+     '''  if (!strcmp(host_path, "/dev/idroid-camera-front-stream-v2")) return open_camera(lflags, 11);
+  if (!strcmp(host_path, "/dev/idroid-camera-stream-v3")) return open_camera(lflags, 13);
+  if (!strcmp(host_path, "/dev/idroid-camera-front-stream-v3")) return open_camera(lflags, 15);'''),
+])
+edit("app/src/dev/idroid/panel/CameraLink.java",[
+    ('''        final CameraClock clock;
+        Client(LocalSocket socket, boolean front, CameraClock clock) {''',
+     '''        final CameraClock clock;
+        final CameraPreviewCredit credit;
+        Client(LocalSocket socket, boolean front, CameraClock clock, boolean receipt) {'''),
+    ("            this.clock = clock;", "            this.clock = clock;\n            this.credit = new CameraPreviewCredit(receipt);"),
+    ("if (mode != 5 && mode != 7 && mode != 9 && mode != 11) return;",
+     "if (mode != 5 && mode != 7 && mode != 9 && mode != 11 && mode != 13 && mode != 15) return;"),
+    ("if (mode == 9 || mode == 11) {", "if (mode == 9 || mode == 11 || mode == 13 || mode == 15) {"),
+    ("client = new Client(socket, mode == 7 || mode == 11, clock);",
+     "client = new Client(socket, mode == 7 || mode == 11 || mode == 15, clock, mode == 13 || mode == 15);"),
+    ('''            while (socket.getInputStream().read() == 1)
+                handler.post(() -> captureStill(active));''',
+     '''            int command;
+            while ((command = input.read()) >= 0) {
+                if (command == 1) handler.post(() -> captureStill(active));
+                else if (command == 2 && active.credit.enabled()) {
+                    handler.post(() -> {
+                        if (current == active) active.credit.received();
+                    });
+                } else break;
+            }'''),
+    ("                    if (image == null || sending) return;",
+     """                    if (image == null || sending ||
+                        (tag == 0 && !previewShot && !client.credit.ready())) return;"""),
+    ("                sending = true;\n                sender.post(() -> {",
+     """                if (frame[0] == 0) client.credit.sent();
+                sending = true;
+                sender.post(() -> {"""),
+])
+edit("guest/camera/provider.m",[
+    ("static void pump(CFTypeRef stream, int fd, uint64_t session, NSArray *outputs, bool front) {",
+     "static void pump(CFTypeRef stream, int fd, uint64_t session, NSArray *outputs, bool front, bool receipt) {"),
+    ('''      if (!active) break;
+      @autoreleasepool {''',
+     '''      if (!active) break;
+      // The complete preview is in our own buffer. Give Android credit for
+      // exactly one more, so conversion and transport can still overlap.
+      if (receipt && tag == 0) {
+        const uint8_t ack = 2;
+        ssize_t n;
+        do { n = send(fd, &ack, 1, MSG_DONTWAIT); } while (n < 0 && errno == EINTR);
+        if (n != 1) break;
+      }
+      @autoreleasepool {'''),
+    ('''  int fd = open(front ? "/dev/idroid-camera-front-stream-v2" : "/dev/idroid-camera-stream-v2",
+                O_RDWR | O_CLOEXEC);''',
+     '''  bool receipt = true;
+  int fd = open(front ? "/dev/idroid-camera-front-stream-v3" : "/dev/idroid-camera-stream-v3",
+                O_RDWR | O_CLOEXEC);
+  if (fd < 0 && (errno == ENOENT || errno == ENXIO || errno == ENODEV)) {
+    receipt = false;
+    fd = open(front ? "/dev/idroid-camera-front-stream-v2" : "/dev/idroid-camera-stream-v2",
+              O_RDWR | O_CLOEXEC);
+  }'''),
+    ("pump(stream, fd, session, outputs, front);",
+     "pump(stream, fd, session, outputs, front, receipt);"),
+])
+for name,dest in [("CameraPreviewCredit.java","app/src/dev/idroid/panel"),("CameraPreviewCreditTest.java","tests/host")]:
+    p=src/dest/name
+    if p.exists(): raise RuntimeError(f"refuse overwrite {p}")
+    shutil.copyfile(here/name,p)
