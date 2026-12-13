@@ -48,6 +48,7 @@ jobs:
           codesign -fs - "$app"
           xcrun --sdk iphoneos clang -arch arm64e -miphoneos-version-min=16.0 -O1 -fobjc-arc -framework Foundation -framework CoreServices "$GITHUB_WORKSPACE/media-lab/launchprobe.m" -o build/guest/launchprobe
           codesign -fs - --entitlements guest/installer/entitlements.plist build/guest/launchprobe
+          xcrun --sdk iphoneos clang -arch arm64e -miphoneos-version-min=16.0 -O1 -fobjc-arc -framework Foundation -framework AVFoundation -framework VideoToolbox -framework CoreMedia -framework CoreVideo "$GITHUB_WORKSPACE/media-lab/decodeprobe.m" -o build/guest/decodeprobe
           scripts/build-dns.sh
           cp build/guest-dns/idroid-dns build/guest/
           tar -cf "$RUNNER_TEMP/media-guest.tar" -C build/guest .
@@ -124,6 +125,62 @@ jobs:
           for i in $(seq 1 50); do if curl -fsS http://127.0.0.1:38080/payload.json; then break; fi; sleep 0.1; done
           curl -fsS -H 'Range: bytes=0-31' http://127.0.0.1:38080/clip.mp4 -o "$RUNNER_TEMP/range"
           test "$(wc -c < "$RUNNER_TEMP/range")" = 32
+      - name: Native compressed H264 decode without WebKit
+        id: decode
+        continue-on-error: true
+        run: |
+          set -euxo pipefail
+          cd "$RUNNER_TEMP/idroid-src"
+          root="$IDROID_LOCAL_DIR/root"
+          mkdir -p "$root/private/var/tmp"
+          cp "$RUNNER_TEMP/web-fixture/clip.mp4" "$root/private/var/tmp/idroid-clip.mp4"
+          timeout 90 scripts/run.sh /usr/local/bin/decodeprobe /private/var/tmp/idroid-clip.mp4 2>&1 | tee "$RUNNER_TEMP/decode.log"
+          grep -q '^done
+        id: web
+        continue-on-error: true
+        run: |
+          set -euxo pipefail
+          cd "$RUNNER_TEMP/idroid-src"
+          root="$IDROID_LOCAL_DIR/root"
+          mkdir -p "$root/usr/libexec" "$root/usr/local/bin" "$root/Applications"
+          cp build/guest/idroid-dns "$root/usr/libexec/idroid-dns"
+          cp build/guest/launchprobe "$root/usr/local/bin/"
+          cp -a build/guest/GuestWebProbe.app "$root/Applications/"
+          . scripts/device.sh
+          dkill
+          dput build/android/ikernel "$IK"
+          scripts/prepare-data.sh
+          python3 "$GITHUB_WORKSPACE/media-lab/stage_job.py" "$root/System/Library/xpc/launchd.plist"
+          ls -l "$root/usr/local/bin/launchprobe" "$root/Applications/GuestWebProbe.app/GuestWebProbe"
+          test -s "$root/System/Library/Caches/idroid/registry.bin"
+          "$IK" --root "$root" --local-dns --log missing,load --panel-port 27042 /sbin/launchd > "$RUNNER_TEMP/boot.log" 2>&1 &
+          boot=$!
+          trap 'dkill; kill "$boot" "$(cat "$RUNNER_TEMP/server.pid")" 2>/dev/null || true' EXIT
+          status=0
+          python3 "$GITHUB_WORKSPACE/media-lab/await_report.py" "$root" "$RUNNER_TEMP/web-report.json" || status=$?
+          ps -eo pid,ppid,stat,args | grep -E "ikernel|launchprobe|GuestWebProbe" | tail -100 > "$RUNNER_TEMP/guest-processes.log" || true
+          cp "$root/private/var/tmp/webprobe-launch.log" "$RUNNER_TEMP/launcher.log" 2>/dev/null || true
+          exit "$status"
+      - name: Require actual JavaScript and media results
+        if: always()
+        run: |
+          test '${{ steps.js.outcome }}' = success
+          test '${{ steps.decode.outcome }}' = success
+          test '${{ steps.web.outcome }}' = success
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: internet-media-logs
+          path: |
+            ${{ runner.temp }}/jsprobe.log
+            ${{ runner.temp }}/http.log
+            ${{ runner.temp }}/boot.log
+            ${{ runner.temp }}/web-report.json
+            ${{ runner.temp }}/decode.log
+            ${{ runner.temp }}/launcher.log
+            ${{ runner.temp }}/guest-processes.log
+          if-no-files-found: warn
+ "$RUNNER_TEMP/decode.log"
       - name: Boot iOS and run foreground WebKit app
         id: web
         continue-on-error: true

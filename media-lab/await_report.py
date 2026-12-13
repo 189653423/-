@@ -2,7 +2,8 @@ import json,sys,time
 from pathlib import Path
 root=Path(sys.argv[1]);out=Path(sys.argv[2])
 for _ in range(150):
-    for p in (root/'private/var/mobile/Containers/Data/Application').glob('*/Documents/idroid-web-probe.json'):
+    candidates=list((root/'private/var/mobile/Containers/Data/Application').glob('*/Documents/idroid-web-probe.json'))+list((root/'private/var/mobile/Containers/Data/System').glob('*/Documents/idroid-web-probe.json'))+list((root/'private/var/containers').glob('**/idroid-web-probe.json'))
+    for p in candidates:
         try:d=json.loads(p.read_bytes())
         except (OSError,ValueError):continue
         out.write_text(json.dumps(d,indent=2))

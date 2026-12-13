@@ -1,0 +1,54 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#import <Foundation/Foundation.h>
+#import <AVFoundation/AVFoundation.h>
+#import <VideoToolbox/VideoToolbox.h>
+#include <stdio.h>
+#include <stdint.h>
+static unsigned frames,distinct;
+static uint64_t previous;
+static OSStatus failure;
+static void decoded(void* ref,void* source,OSStatus status,VTDecodeInfoFlags flags,
+                    CVImageBufferRef image,CMTime time,CMTime duration){
+ if(status){failure=status;return;}
+ if(!image)return;
+ if(CVPixelBufferLockBaseAddress(image,kCVPixelBufferLock_ReadOnly)!=kCVReturnSuccess){failure=-1;return;}
+ size_t w=CVPixelBufferGetWidth(image),h=CVPixelBufferGetHeight(image);
+ const uint8_t* bytes=CVPixelBufferGetBaseAddressOfPlane(image,0);
+ size_t stride=CVPixelBufferGetBytesPerRowOfPlane(image,0);
+ uint64_t hash=1469598103934665603ULL;
+ if(bytes&&w==320&&h==180&&stride>=w){
+  for(size_t y=0;y<h;y+=4)for(size_t x=0;x<w;x+=4)hash=(hash^bytes[y*stride+x])*1099511628211ULL;
+  if(!frames||hash!=previous)++distinct;
+  previous=hash;++frames;
+ }else failure=-2;
+ CVPixelBufferUnlockBaseAddress(image,kCVPixelBufferLock_ReadOnly);
+}
+int main(int argc,char** argv){@autoreleasepool{
+ if(argc!=2)return 2;
+ AVURLAsset* asset=[AVURLAsset URLAssetWithURL:[NSURL fileURLWithPath:@(argv[1])] options:nil];
+ NSArray<AVAssetTrack*>* tracks=[asset tracksWithMediaType:AVMediaTypeVideo];
+ if(!tracks.count){puts("No video track");return 1;}
+ NSError* error=nil;AVAssetReader* reader=[[AVAssetReader alloc] initWithAsset:asset error:&error];
+ AVAssetReaderTrackOutput* out=[[AVAssetReaderTrackOutput alloc] initWithTrack:tracks[0] outputSettings:nil];
+ if(!reader||![reader canAddOutput:out]){NSLog(@"Reader error %@",error);return 1;}
+ [reader addOutput:out];if(![reader startReading]){NSLog(@"Start error %@",reader.error);return 1;}
+ VTDecompressionSessionRef session=NULL;
+ NSDictionary* attrs=@{(__bridge NSString*)kCVPixelBufferPixelFormatTypeKey:@(kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange)};
+ VTDecompressionOutputCallbackRecord cb={decoded,NULL};
+ int samples=0;CMSampleBufferRef sample;
+ while(samples<72&&(sample=[out copyNextSampleBuffer])){
+  if(!session){
+   OSStatus s=VTDecompressionSessionCreate(NULL,CMSampleBufferGetFormatDescription(sample),NULL,(__bridge CFDictionaryRef)attrs,&cb,&session);
+   if(s||!session){printf("VT create status %d\n",(int)s);CFRelease(sample);return 1;}
+  }
+  OSStatus s=VTDecompressionSessionDecodeFrame(session,sample,0,NULL,NULL);
+  CFRelease(sample);++samples;
+  if(s){printf("VT decode status %d\n",(int)s);failure=s;break;}
+  VTDecompressionSessionWaitForAsynchronousFrames(session);
+  if(failure)break;
+ }
+ if(session){VTDecompressionSessionFinishDelayedFrames(session);VTDecompressionSessionWaitForAsynchronousFrames(session);VTDecompressionSessionInvalidate(session);CFRelease(session);}
+ printf("VideoToolbox compressed samples=%d decoded frames=%u distinct consecutive hashes=%u status=%d\n",samples,frames,distinct,(int)failure);
+ if(failure||frames<24||distinct<12)return 1;
+ puts("done");return 0;
+}}
