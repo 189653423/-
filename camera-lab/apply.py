@@ -452,20 +452,42 @@ for name,dest in [("camera_nominal.go","tools/fwprep"),("camera_nominal_test.go"
     shutil.copyfile(here/name,p)
 
 
-# Reproduce the two uncompressed surface shapes actually refused by the
-# camera process. A final row need not include its padding in AllocSize.
-# Reserve the full stride internally, preserve the caller's row pitch.
+# The preceding graphics-stage alignment patch already fixes explicit
+# tight-last-row strides and one-row buffers. Extend its fallback only for
+# an omitted stride when neither ordinary alignment fits the known format.
 edit("kernel/iosurface.cpp",[
     ('#include "iosurface.h"', '#include "iosurface.h"\n#include "camera_linear_layout.h"'),
-    ('''    if (!layout_rows(p.width, p.height, p.element_width, p.element_height, p.bytes_per_element,
-                     p.bytes_per_row, p.alloc_size)) return false;''',
-     '''    if (p.element_width == 1 && p.element_height == 1 && p.alloc_size &&
-        ((p.pixel_format == 0x52474241 && p.bytes_per_element == 4) ||
-         (p.pixel_format == 0x41303038 && p.bytes_per_element == 1))) {
-      if (!camera_linear_layout(p.width, p.height, p.bytes_per_element,
-                                p.bytes_per_row, p.alloc_size)) return false;
-    } else if (!layout_rows(p.width, p.height, p.element_width, p.element_height, p.bytes_per_element,
-                            p.bytes_per_row, p.alloc_size)) return false;'''),
+    ('''  return layout_at(p, kRowAlign);
+}''',
+     '''  Props compact = p;
+  if (layout_at(p, kRowAlign)) return true;
+  if (!compact.plane_count && !compact.bytes_per_row &&
+      compact.element_width <= 1 && compact.element_height <= 1) {
+    const uint64_t bytes = compact.pixel_format == 0x52474241 ? 4 :
+                           compact.pixel_format == 0x41303038 ? 1 : 0;
+    if (bytes && (!compact.bytes_per_element || compact.bytes_per_element == bytes) &&
+        infer_camera_linear_stride(compact.width, compact.height, bytes,
+                                   compact.alloc_size, compact.bytes_per_row) &&
+        layout_at(compact, kRowAlign)) {
+      p = compact;
+      return true;
+    }
+  }
+  return false;
+}'''),
+])
+edit("tests/host/iosurfacetest.cpp",[
+    ('  test_gpu_lock_errors();', '''  for (uint32_t alignment : {64u,256u}) {
+    gpu::g_rows = alignment;
+    iosurface::Props p{};
+    p.width = 514; p.height = 514; p.pixel_format = 0x52474241; p.alloc_size = 0x105028;
+    check(iosurface::layout(p) && p.bytes_per_row == 2080 &&
+          p.alloc_size == vm::round_up(2080ull * 514), "Vivo RGBA omitted pitch exact span");
+    p = {}; p.width = 514; p.height = 514; p.pixel_format = 0x52474241; p.alloc_size = 0x105027;
+    check(!iosurface::layout(p), "Vivo RGBA omitted pitch one byte short rejected");
+  }
+  gpu::g_rows = 64;
+  test_gpu_lock_errors();'''),
 ])
 for name,dest in [("camera_linear_layout.h","kernel"),("camera_linear_layout_test.cpp","tests/host")]:
     p=src/dest/name

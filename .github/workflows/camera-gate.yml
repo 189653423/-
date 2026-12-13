@@ -106,6 +106,8 @@ jobs:
           cd "$RUNNER_TEMP/idroid-src"
           c++ -std=c++20 -O2 -ffunction-sections -fdata-sections tests/host/bulk_attr_records_test.cpp kernel/path.cpp kernel/darwin.cpp -Wl,--gc-sections -o /tmp/ui-attr-records
           /tmp/ui-attr-records
+          c++ -std=c++20 -O1 -g -fsanitize=undefined -fno-sanitize-recover=all tests/host/iosurfacetest.cpp kernel/iosurface.cpp -o /tmp/camera-real-iosurface
+          /tmp/camera-real-iosurface
       - name: Compile real Android ARM64 kernel (no APK)
         if: matrix.runner == 'ubuntu-24.04'
         run: |

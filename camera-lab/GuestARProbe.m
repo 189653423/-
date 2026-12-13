@@ -66,7 +66,7 @@
 }
 - (void)addEvent:(NSDictionary *)event {
     if(self.events.count<3000)[self.events addObject:event];
-    NSData *line=[NSJSONSerialization dataWithJSONObject:event options:0 error:nil];
+    NSData *line=[NSJSONSerialization dataWithJSONObject:event options:0 error:NULL];
     if(line){fprintf(stderr,"IDROID_AR_PROBE %s\n",[[[NSString alloc] initWithData:line encoding:NSUTF8StringEncoding] UTF8String]);fflush(stderr);}
 }
 - (void)startWorld { if(!self.running){self.detectPlanes=YES;[self requestRun:YES];} }
