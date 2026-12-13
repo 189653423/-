@@ -1177,3 +1177,15 @@ edit("kernel/kevent.cpp",[
         trap::net_necp_tick();
         wl_watchdog();'''),
 ])
+
+
+
+# Darwin reserves large private anonymous ranges lazily. Linux heuristic
+# overcommit otherwise rejects WebKit's actual 32 GiB Gigacage mmap with ENOMEM.
+# Do not change small allocations, shared mappings, fixed mappings or JIT code.
+edit("kernel/bsd.cpp",[
+    ('''  if (flags & d::MAP_NORESERVE_) lflags |= MAP_NORESERVE;''',
+     '''  if ((flags & d::MAP_NORESERVE_) ||
+      (anon && !shared && !(flags & d::MAP_FIXED_) && !(prot & PROT_EXEC) && len >= (1ull << 30)))
+    lflags |= MAP_NORESERVE;'''),
+])

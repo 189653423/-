@@ -61,21 +61,28 @@ int main(int argc,char** argv){@autoreleasepool{
  NSDictionary* fileInfo=[[NSFileManager defaultManager] attributesOfItemAtPath:path error:&statError];
  printf("MP4 fixture %s bytes=%llu\n",argv[1],[fileInfo[NSFileSize] unsignedLongLongValue]);
  if(!fileInfo||![fileInfo[NSFileSize] unsignedLongLongValue]){NSLog(@"Fixture unavailable: %@",statError);return 1;}
+ puts("AVURLAsset create begin");
  AVURLAsset* asset=[AVURLAsset URLAssetWithURL:[NSURL fileURLWithPath:path] options:nil];
+ puts("AVURLAsset create end");
  dispatch_semaphore_t loaded=dispatch_semaphore_create(0);
- [asset loadValuesAsynchronouslyForKeys:@[@"tracks"] completionHandler:^{dispatch_semaphore_signal(loaded);}];
+ puts("AVAsset async track request begin");
+ [asset loadValuesAsynchronouslyForKeys:@[@"tracks"] completionHandler:^{puts("AVAsset async completion");dispatch_semaphore_signal(loaded);}];
+ puts("AVAsset async track request returned");
  if(dispatch_semaphore_wait(loaded,dispatch_time(DISPATCH_TIME_NOW,30*NSEC_PER_SEC))){puts("AVAsset tracks timed out");return 1;}
  NSError* tracksError=nil;
  if([asset statusOfValueForKey:@"tracks" error:&tracksError]!=AVKeyValueStatusLoaded){NSLog(@"AVAsset track load failed: %@",tracksError);return 1;}
+ puts("AVAsset tracks loaded");
  NSArray<AVAssetTrack*>* tracks=[asset tracksWithMediaType:AVMediaTypeVideo];
  if(!tracks.count){puts("No video track");return 1;}
  NSError* error=nil;AVAssetReader* reader=[[AVAssetReader alloc] initWithAsset:asset error:&error];
  AVAssetReaderTrackOutput* out=[[AVAssetReaderTrackOutput alloc] initWithTrack:tracks[0] outputSettings:nil];
  if(!reader||![reader canAddOutput:out]){NSLog(@"Reader error %@",error);return 1;}
+ puts("AVAssetReader start begin");
  [reader addOutput:out];if(![reader startReading]){NSLog(@"Start error %@",reader.error);return 1;}
  VTDecompressionSessionRef session=NULL;
  NSDictionary* attrs=@{(__bridge NSString*)kCVPixelBufferPixelFormatTypeKey:@(kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange)};
  VTDecompressionOutputCallbackRecord cb={decoded,NULL};
+ puts("AVAssetReader started");
  int samples=0;CMSampleBufferRef sample;
  while(samples<72&&(sample=[out copyNextSampleBuffer])){
   if(!session){
