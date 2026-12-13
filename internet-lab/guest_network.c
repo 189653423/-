@@ -17,6 +17,11 @@ static int resolve(const char *key,const char *name,uint8_t *out,size_t *size) {
   return sysctlbyname(key,out,size,(void*)name,strlen(name));
 }
 int main(void) {
+  const char* names[]={"net.idroid.resolve4","net.idroid.resolve6","net.idroid.resolveall"};
+  for(int i=0;i<3;i++){
+    int oid[8];size_t n=8;
+    assert(sysctlnametomib(names[i],oid,&n)==0&&n==1&&oid[0]==0x1fff-i);
+  }
   uint8_t out[640];size_t size=sizeof out;
   uint8_t v4[4]={192,0,2,42},v6[16]={0x20,1,0x0d,0xb8};v6[15]=42;
   assert(resolve("net.idroid.resolve4","dual.idroid.invalid",out,&size)==0);

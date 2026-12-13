@@ -637,3 +637,29 @@ edit("docker/entrypoint.sh",[
     ('exec ikernel --root "$ROOT_DIR" --panel-port "$PANEL_PORT" --refresh "$REFRESH" ${IDROID_ARGS:-} /sbin/launchd',
      'exec ikernel --root "$ROOT_DIR" --panel-port "$PANEL_PORT" --refresh "$REFRESH" --local-dns ${IDROID_ARGS:-} /sbin/launchd'),
 ])
+
+
+# libc's sysctlbyname can translate a name to its numerical OID first.
+# Without this registration the generic dynamic sysctl path silently
+# treats the resolver input as a write and returns no address.
+edit("kernel/bsd_sysctl.cpp",[
+    ('''    if (nl == sizeof(kResolve4Name) - 1 && !memcmp(nm, kResolve4Name, nl)) {
+      int oid = kResolve4Oid;
+      memcpy(reinterpret_cast<void*>(a[2]), &oid, 4);
+      uint64_t l = 4;
+      memcpy(reinterpret_cast<void*>(a[3]), &l, 8);
+      return Sys::ok();
+    }''',
+     '''    int resolver_oid = 0;
+    if (nl == sizeof(kResolve4Name) - 1 && !memcmp(nm, kResolve4Name, nl)) resolver_oid = kResolve4Oid;
+    if (nl == sizeof(kResolve6Name) - 1 && !memcmp(nm, kResolve6Name, nl)) resolver_oid = kResolve6Oid;
+    if (nl == sizeof(kResolveAllName) - 1 && !memcmp(nm, kResolveAllName, nl)) resolver_oid = kResolveAllOid;
+    if (resolver_oid) {
+      uint64_t cap = 0, l = sizeof resolver_oid;
+      if (a[2] && !copy_in(&cap, a[3], sizeof cap)) return Sys::fail(d::EFAULT_);
+      if (!copy_out(a[3], &l, sizeof l)) return Sys::fail(d::EFAULT_);
+      if (!a[2]) return Sys::ok();
+      if (cap < l) return Sys::fail(d::ENOMEM_);
+      return copy_out(a[2], &resolver_oid, sizeof resolver_oid) ? Sys::ok() : Sys::fail(d::EFAULT_);
+    }'''),
+])
