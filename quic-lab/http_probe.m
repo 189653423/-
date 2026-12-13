@@ -16,6 +16,7 @@
 @end
 @implementation Probe
 - (void)verify:(NSURLAuthenticationChallenge*)challenge completion:(void (^)(NSURLSessionAuthChallengeDisposition,NSURLCredential*))completion {
+  printf("TLS challenge method=%s host=%s\n",challenge.protectionSpace.authenticationMethod.UTF8String,challenge.protectionSpace.host.UTF8String);
   if(![challenge.protectionSpace.authenticationMethod isEqualToString:NSURLAuthenticationMethodServerTrust] ||
      ![challenge.protectionSpace.host isEqualToString:@"127.0.0.1"]){
     completion(NSURLSessionAuthChallengeCancelAuthenticationChallenge,nil);return;
@@ -25,9 +26,12 @@
   BOOL ok=NO;
   if(trust&&cert){
     NSArray *anchors=@[(__bridge id)cert];
-    ok=SecTrustSetAnchorCertificates(trust,(__bridge CFArrayRef)anchors)==errSecSuccess &&
-       SecTrustSetAnchorCertificatesOnly(trust,true)==errSecSuccess &&
-       SecTrustEvaluateWithError(trust,NULL);
+    OSStatus anchor=SecTrustSetAnchorCertificates(trust,(__bridge CFArrayRef)anchors);
+    OSStatus only=anchor==errSecSuccess?SecTrustSetAnchorCertificatesOnly(trust,true):anchor;
+    CFErrorRef trustError=NULL;
+    ok=anchor==errSecSuccess && only==errSecSuccess && SecTrustEvaluateWithError(trust,&trustError);
+    NSError* detail=CFBridgingRelease(trustError);
+    printf("TLS trust anchor=%d only=%d accepted=%d error=%s\n",(int)anchor,(int)only,ok,detail.description.UTF8String?:"none");
   }
   if(cert)CFRelease(cert);
   self.trusted=ok;
