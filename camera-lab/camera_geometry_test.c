@@ -9,7 +9,10 @@ int main(void){
   assert(camera_nominal_matrix(&g,1440,1080,1440,1080,k));
   near(k[0],952.5146484375);near(k[4],952.5146484375);near(k[6],720);near(k[7],540);
   assert(camera_nominal_matrix(&g,1440,1080,1280,720,k));
-  near(k[0],846.6796875);near(k[4],846.6796875);near(k[6],640);near(k[7],360);
+  near(k[0],846.6796875);near(k[4],846.6796875);near(k[6],640);
+  // 1080 -> 810 rows: the original NV12 encoder rounds top=135 down
+  // to the even chroma-aligned row 134. Preserve that one-pixel shift.
+  near(k[7],(540.0-134.0)*720.0/810.0);
   assert(camera_nominal_matrix(&g,4096,3072,4096,3072,k));
   near(k[0],2709.375);near(k[6],2048);
   assert(!camera_nominal_matrix(&g,1920,1080,1280,720,k));
