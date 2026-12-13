@@ -83,3 +83,25 @@ for name in ["ui_preferences.go","ui_preferences_test.go"]:
     if p.exists(): raise RuntimeError(f"refuse overwrite {p}")
     shutil.copyfile(here/name,p)
 print("Stage 4: merge preferences; restore required UI service overrides")
+
+# Preserve a previously installed system app until a replacement has actually
+# reached /Applications (or the existing poster staging directory).
+p=src/"tools/fwprep/data.go"
+s=p.read_text()
+begin=s.index("func moveReplace(src, dst string) error {")
+end=s.index("// stageSystemApps",begin)
+s=s[:begin]+s[end:]
+anchor='\tapps := filepath.Join(root, "Applications")\n'
+if s.count(anchor)!=1: raise RuntimeError("stageSystemApps anchor changed")
+s=s.replace(anchor,anchor+'''
+	for _, dir := range []string{apps, pruned} {
+		if err := recoverStagedApps(dir); err != nil {
+			return err
+		}
+	}
+''')
+p.write_text(s)
+for name in ["ui_stage_apps.go","ui_stage_apps_test.go"]:
+    p=src/"tools/fwprep"/name
+    if p.exists(): raise RuntimeError(f"refuse overwrite {p}")
+    shutil.copyfile(here/name,p)
