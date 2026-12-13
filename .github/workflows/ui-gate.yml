@@ -37,6 +37,30 @@ jobs:
           out="$RUNNER_TEMP/ui-compile"
           mkdir -p "$out/gen" "$out/classes" "$out/linked"
           "$bt/aapt2" compile --dir app/res -o "$out/res.zip"
-          "$bt/aapt2" link --debug-mode --output-to-dir -o "$out/linked" -I "$jar" --manifest app/AndroidManifest.xml --java "$out/gen" --version-code 1 --version-name ui-test "$out/res.zip"
+          "$bt/aapt2" link --debug-mode --output-to-dir -o "$out/linked" -I "$jar" --manifest app/AndroidManifest.xml --java "$out/gen" --custom-package dev.idroid.panel --output-text-symbols "$out/R.txt" --version-code 1 --version-name ui-test "$out/res.zip"
+          # Some aapt2 versions do not emit Java with --output-to-dir.
+          # Reconstruct only from the linked resource IDs, never from guessed stubs.
+          if [ ! -s "$out/gen/dev/idroid/panel/R.java" ]; then
+            python3 - "$out" <<'PY'
+          import sys
+          from pathlib import Path
+          out = Path(sys.argv[1])
+          symbols = out / 'R.txt'
+          if symbols.is_dir():
+              symbols = symbols / 'R.txt'
+          groups = {}
+          for line in symbols.read_text().splitlines():
+              if not line.strip():
+                  continue
+              kind, group, name, value = line.split(maxsplit=3)
+              assert kind in ('int', 'int[]'), line
+              groups.setdefault(group, []).append(f'    public static final {kind} {name} = {value};')
+          assert groups.get('string'), 'linked resources must contain strings'
+          target = out / 'gen/dev/idroid/panel/R.java'
+          target.parent.mkdir(parents=True, exist_ok=True)
+          target.write_text('package dev.idroid.panel;\npublic final class R {\n' + ''.join('  public static final class '+group+' {\n'+'\n'.join(fields)+'\n  }\n' for group,fields in groups.items())+'}\n')
+          PY
+          fi
+          test -s "$out/gen/dev/idroid/panel/R.java"
           javac --release 8 -Xlint:-options -cp "$jar" -d "$out/classes" $(find app/src "$out/gen" -name "*.java")
           bash scripts/test-stability-host.sh
