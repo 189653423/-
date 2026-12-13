@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package dev.idroid.panel;
 import android.hardware.camera2.CaptureResult;
+import android.hardware.camera2.CameraCharacteristics;
+import android.graphics.Rect;
 import android.hardware.camera2.TotalCaptureResult;
 import android.os.Build;
 import android.os.SystemClock;
@@ -21,6 +23,26 @@ final class CameraFrameDiagnostics {
         }
     }
     private long nextSample, nextLog;
+    private Rect active, preCorrection;
+    private float[] staticIntrinsics;
+    private float[] staticDistortion;
+    private boolean singlePhysical;
+    void characteristics(CameraCharacteristics info) {
+        active=info.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE);
+        if(Build.VERSION.SDK_INT>=23) {
+            preCorrection=info.get(CameraCharacteristics.SENSOR_INFO_PRE_CORRECTION_ACTIVE_ARRAY_SIZE);
+            staticIntrinsics=info.get(CameraCharacteristics.LENS_INTRINSIC_CALIBRATION);
+        }
+        if(Build.VERSION.SDK_INT>=28) {
+            staticDistortion=info.get(CameraCharacteristics.LENS_DISTORTION);
+            singlePhysical=info.getPhysicalCameraIds().isEmpty();
+        }
+    }
+    private boolean zeroDistortion() {
+        if(!ArCalibration.finite(staticDistortion,5))return false;
+        for(float v:staticDistortion)if(v!=0)return false;
+        return true;
+    }
     private final CameraFramePair<Frame,TotalCaptureResult> pairs=
         new CameraFramePair<>(16,this::matched);
 
@@ -61,6 +83,16 @@ final class CameraFrameDiagnostics {
                 s.append(" zoomRatio=").append(r.get(CaptureResult.CONTROL_ZOOM_RATIO));
             if(Build.VERSION.SDK_INT>=31)
                 s.append(" halRotation=").append(r.get(CaptureResult.SCALER_ROTATE_AND_CROP));
+            // The probe's rear static calibration is usable for a nominal
+            // model only. Do not feed it to ARKit as measured intrinsics.
+            Rect crop=r.get(CaptureResult.SCALER_CROP_REGION);
+            Float zoom=Build.VERSION.SDK_INT>=30?r.get(CaptureResult.CONTROL_ZOOM_RATIO):null;
+            Integer hal=Build.VERSION.SDK_INT>=31?r.get(CaptureResult.SCALER_ROTATE_AND_CROP):null;
+            if(singlePhysical && active!=null && active.equals(preCorrection) && active.equals(crop)
+                    && zeroDistortion() && Float.valueOf(1f).equals(zoom) && (hal==null||hal==0)) {
+                double[] nominal=ArCalibration.nominalFullFrame(staticIntrinsics,active.width(),active.height(),f.width,f.height,f.rotation);
+                if(nominal!=null)s.append(" nominalStaticIntrinsics=").append(Arrays.toString(nominal));
+            }
             Log.i("iDroidCamera",s.append(" outputIntrinsicsVerified=false").toString());
         } catch(RuntimeException e) {
             // Diagnostics must not interrupt frame delivery on vendor HALs.

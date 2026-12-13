@@ -20,6 +20,11 @@ public final class ArCalibrationTest {
         check(ArCalibration.intrinsicsValid(new float[]{2709.375f,2709.375f,2048,1536,0}));
         check(!ArCalibration.intrinsicsValid(new float[]{2709.375f,2709.375f,0,0,0}));
         check(!ArCalibration.intrinsicsValid(new float[]{2843.7502f,2843.7502f,0,0,0}));
-        System.out.println("PASS: reported AR calibration validation, missing/nonfinite and zero optical centers rejected");
+        double[] rear=ArCalibration.nominalFullFrame(new float[]{2709.375f,2709.375f,2048,1536,0},4096,3072,1440,1080,0);
+        check(rear!=null && Math.abs(rear[0]-952.5146484375)<0.0001 && rear[2]==720 && rear[3]==540);
+        check(ArCalibration.nominalFullFrame(new float[]{2843.7502f,2843.7502f,0,0,0},4080,3072,1440,1080,180)==null);
+        check(ArCalibration.nominalFullFrame(new float[]{2709.375f,2709.375f,2048,1536,0},4096,3072,1920,1080,0)==null);
+        check(ArCalibration.nominalFullFrame(new float[]{2709.375f,2709.375f,2048,1536,0},4096,3072,1440,1080,90)==null);
+        System.out.println("PASS: Vivo reported calibration validation and nominal full-frame geometry; invalid, cropped, rotated rejected");
     }
 }

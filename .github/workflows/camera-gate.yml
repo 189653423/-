@@ -121,6 +121,8 @@ jobs:
         run: |
           cd "$RUNNER_TEMP/idroid-src"
           xcrun --sdk iphoneos --show-sdk-version
+          xcrun --sdk macosx clang -O2 -Wall -Wextra tests/host/nv12_scale_workspace_test.c -framework Accelerate -o /tmp/nv12-workspace-test
+          /tmp/nv12-workspace-test
           scripts/build-camera.sh
           test -s build/camera/ISP.mediacapture
           xcrun -sdk iphoneos clang -arch arm64e -miphoneos-version-min=16.0 -fobjc-arc -framework Foundation -framework ARKit -framework CoreVideo guest/camera/arprobe.m -o build/camera/arprobe
