@@ -947,3 +947,57 @@ edit("tests/guest/network.c",[
     return 1;
   }'''),
 ])
+
+
+# Fresh TCP sockets on Linux poll as HUP before connect/listen. Darwin's
+# read filter must not deliver that as EOF to Network.framework. Arm once
+# connect/listen actually starts, preserving real EOF after connection.
+shutil.copyfile(here/"tcp_readiness.h",src/"kernel/tcp_readiness.h")
+shutil.copyfile(here/"tcp_readiness_test.cpp",src/"tests/host/tcp_readiness_test.cpp")
+edit("kernel/kevent.cpp",[
+    ('#include <sys/socket.h>', '#include <sys/socket.h>\n#include "tcp_readiness.h"'),
+    ('''  if (k.in_epoll || !epoll_events(k)) return;
+  k.in_epoll = true;''',
+     '''  if (k.in_epoll || !epoll_events(k)) return;
+  int fd = static_cast<int>(k.kev.ident);
+  if (k.kev.filter == EVFILT_READ &&
+      tcp_readiness::fresh(fd, is_sock_connecting(fd))) return;
+  k.in_epoll = true;'''),
+    ('''    if (k.used && !k.dying && k.kev.ident == uint64_t(fd) && k.kev.filter == EVFILT_SOCK) epoll_arm(i);''',
+     '''    if (k.used && !k.dying && k.kev.ident == uint64_t(fd) &&
+        (k.kev.filter == EVFILT_SOCK || k.kev.filter == EVFILT_READ)) epoll_arm(i);'''),
+    ('''void fd_replaced(int fd) {''',
+     '''void socket_listening(int fd) {
+  KevHold h;
+  for (int i = 0; i < g_knote_end; ++i) {
+    auto& k = g_knotes[i];
+    if (k.used && !k.dying && k.kev.ident == uint64_t(fd) &&
+        k.kev.filter == EVFILT_READ) epoll_arm(i);
+  }
+}
+
+void fd_replaced(int fd) {'''),
+])
+edit("kernel/kevent.h",[
+    ('void socket_connecting(int fd);', 'void socket_connecting(int fd);\nvoid socket_listening(int fd);'),
+])
+edit("kernel/bsd_net.cpp",[
+    ('''    case B_listen: *out = listen_socket(fd, static_cast<int>(a[1])); return true;''',
+     '''    case B_listen:
+      *out = listen_socket(fd, static_cast<int>(a[1]));
+      if (!out->err) kevent::socket_listening(fd);
+      return true;'''),
+])
+edit("tests/guest/network.c",[
+    ('''  int kq = kqueue();
+  struct kevent64_s ev = {.ident = fd, .filter = sock_filter, .flags = EV_ADD | EV_ONESHOT,''',
+     '''  int kq = kqueue();
+  struct kevent64_s read_before = {.ident = fd, .filter = EVFILT_READ, .flags = EV_ADD};
+  struct kevent64_s early;
+  struct timespec quiet = {0, 100000000};
+  if (kevent64(kq, &read_before, 1, &early, 1, 0, &quiet) != 0) {
+    fprintf(stderr, "fresh TCP incorrectly readable before connect\\n");
+    return 1;
+  }
+  struct kevent64_s ev = {.ident = fd, .filter = sock_filter, .flags = EV_ADD | EV_ONESHOT,'''),
+])
