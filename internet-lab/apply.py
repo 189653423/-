@@ -693,3 +693,57 @@ for name,dest in [("network_options.h","kernel"),("network_options_test.cpp","te
     p=src/dest/name
     if p.exists(): raise RuntimeError(f"refuse overwrite {p}")
     shutil.copyfile(here/name,p)
+
+
+# Preserve the existing SCM_RIGHTS validation and torch descriptor guard.
+# Also translate the actual IPv4/IPv6 packet metadata used for ECN and
+# hop limits. Darwin receives IPv4 TOS/TTL as bytes, Linux TTL as int.
+edit("kernel/bsd_net.cpp",[
+    ('#include "network_options.h"', '#include "network_options.h"\n#include "network_cmsg.h"'),
+    ('''  std::vector<int> fds;
+  fds.reserve(kMaxPassedFds);
+  for (uint32_t at = 0; at + kDarwinCmsgHeader <= len;) {''',
+     '''  std::vector<int> fds;
+  fds.reserve(kMaxPassedFds);
+  if (len > 65536) return d::EINVAL_;
+  for (uint32_t at = 0; at + kDarwinCmsgHeader <= len;) {'''),
+    ('''    if (level != kDarwinSolSocket || type != SCM_RIGHTS) return d::ENOTSUP_;
+    uint32_t count = (clen - kDarwinCmsgHeader) / 4;''',
+     '''    if (level != kDarwinSolSocket || type != SCM_RIGHTS) {
+      auto packet = network_cmsg::outgoing(level, type, p + at + kDarwinCmsgHeader,
+                                           clen - kDarwinCmsgHeader);
+      if (!packet.valid) return d::ENOTSUP_;
+      network_cmsg::append_native(out, packet.level, packet.type, &packet.value, sizeof packet.value);
+      at += darwin_cmsg_align(clen);
+      continue;
+    }
+    if ((clen - kDarwinCmsgHeader) % sizeof(int)) return d::EINVAL_;
+    uint32_t count = (clen - kDarwinCmsgHeader) / 4;'''),
+    ('''  out.assign(CMSG_SPACE(fds.size() * sizeof(int)), 0);
+  auto* c = reinterpret_cast<cmsghdr*>(out.data());
+  c->cmsg_len = CMSG_LEN(fds.size() * sizeof(int));
+  c->cmsg_level = SOL_SOCKET;
+  c->cmsg_type = SCM_RIGHTS;
+  memcpy(CMSG_DATA(c), fds.data(), fds.size() * sizeof(int));''',
+     '''  network_cmsg::append_native(out, SOL_SOCKET, SCM_RIGHTS, fds.data(), fds.size() * sizeof(int));'''),
+    ('''    if (c->cmsg_level != SOL_SOCKET || c->cmsg_type != SCM_RIGHTS) continue;
+    size_t n = (c->cmsg_len - CMSG_LEN(0)) / sizeof(int);''',
+     '''    if (c->cmsg_len < CMSG_LEN(0)) { *truncated = true; break; }
+    if (c->cmsg_level != SOL_SOCKET || c->cmsg_type != SCM_RIGHTS) {
+      auto packet = network_cmsg::incoming(c->cmsg_level, c->cmsg_type, CMSG_DATA(c),
+                                           c->cmsg_len - CMSG_LEN(0));
+      if (packet.valid) network_cmsg::append_guest(dst, room, at, packet, truncated);
+      continue;
+    }
+    size_t n = (c->cmsg_len - CMSG_LEN(0)) / sizeof(int);'''),
+    ('''    uint32_t fds = std::min(kMaxPassedFds, control_room / 4);
+    control.assign(CMSG_SPACE(fds * sizeof(int)), 0);''',
+     '''    uint32_t fds = std::min(kMaxPassedFds, control_room / 4);
+    // Enough native alignment overhead for the supported small packet
+    // controls, plus the old maximum rights buffer; still bounded.
+    control.assign(CMSG_SPACE(fds * sizeof(int)) + 4 * CMSG_SPACE(sizeof(int)), 0);'''),
+])
+for name,dest in [("network_cmsg.h","kernel"),("network_cmsg_test.cpp","tests/host")]:
+    p=src/dest/name
+    if p.exists(): raise RuntimeError(f"refuse overwrite {p}")
+    shutil.copyfile(here/name,p)
