@@ -1,7 +1,7 @@
 name: Real iOS network execution (no APK)
 on:
   push:
-    branches: [stability-internet]
+    branches: [stability-internet-necp]
     paths: ['internet-lab/**', 'staging/**', '.github/workflows/internet-guest.yml']
   workflow_dispatch:
 permissions:

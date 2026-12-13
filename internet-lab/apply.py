@@ -747,3 +747,110 @@ for name,dest in [("network_cmsg.h","kernel"),("network_cmsg_test.cpp","tests/ho
     p=src/dest/name
     if p.exists(): raise RuntimeError(f"refuse overwrite {p}")
     shutil.copyfile(here/name,p)
+
+
+# Experimental stateful NECP candidate. Do not remove the production QUIC
+# fallback: no async migration, policy observer or Nexus is implemented.
+edit("kernel/bsd_net.cpp",[
+    ('#include "network_cmsg.h"', '#include "network_cmsg.h"\n#include "necp_state.h"'),
+    ('constexpr uint32_t kInterfaceIndex = 4;', 'necp_state::Registry g_necp;\nconstexpr uint32_t kInterfaceIndex = 4;'),
+    ('''  const bool out_if = get && level == IPPROTO_IP && opt == kIpOutIf;''',
+     '''  if (level == 0xffff && opt == 0x1111 && (domain == AF_INET || domain == AF_INET6)) {
+    necp_state::Id id{};
+    if (get) {
+      if (!vm::range_in_guest(a[4], 4)) return Sys::fail(d::EFAULT_);
+      auto* n = gp<uint32_t>(a[4]);
+      if (*n < id.size()) return Sys::fail(d::EINVAL_);
+      if (!vm::range_in_guest(a[3], id.size())) return Sys::fail(d::EFAULT_);
+      id = g_necp.association(fd);memcpy(gp<void>(a[3]),id.data(),id.size());*n=id.size();
+      return Sys::ok();
+    }
+    if (a[4] != id.size()) return Sys::fail(d::EINVAL_);
+    if (!vm::range_in_guest(a[3], id.size())) return Sys::fail(d::EFAULT_);
+    memcpy(id.data(),gp<void>(a[3]),id.size());
+    int error=g_necp.associate(fd,id);return error?Sys::fail(d::err(error)):Sys::ok();
+  }
+  const bool out_if = get && level == IPPROTO_IP && opt == kIpOutIf;'''),
+    ('''  if (fcntl(static_cast<int>(a[0]), F_GETFD) < 0) return Sys::fail(d::EBADF_);
+  auto* id = gp<uint8_t>(a[2]);''',
+     '''  int fd=static_cast<int>(a[0]);
+  if (!g_necp.is_session(fd)) return Sys::fail(d::EBADF_);
+  auto* id = gp<uint8_t>(a[2]);'''),
+    ('''  switch (a[1]) {
+    case 1:  // ADD
+      if (!fill_random(id, 16)) return Sys::fail(d::EIO_);
+      id[9] &= ~1;
+      return Sys::ok();
+    case 2: case 18: return Sys::ok();
+    case 4: case 16: case 26: {
+      static constexpr uint8_t empty[16]{};
+      if (!memcmp(id, empty, 16)) return Sys::fail(d::ENOENT_);''',
+     '''  necp_state::Id uuid{};
+  memcpy(uuid.data(),id,16);
+  switch (a[1]) {
+    case 1: { // ADD
+      if (!fill_random(uuid.data(),16)) return Sys::fail(d::EIO_);
+      uuid[9] &= ~1;
+      int e=g_necp.add(fd,uuid,buf,size);
+      if(e)return Sys::fail(d::err(e));
+      memcpy(id,uuid.data(),16);return Sys::ok();
+    }
+    case 2: case 18: {
+      int e=g_necp.remove(fd,uuid,a[1]==18);
+      return e?Sys::fail(d::err(e)):Sys::ok();
+    }
+    case 3: {
+      size_t n=0;int e=g_necp.copy_parameters(fd,uuid,buf,size,n);
+      return e?Sys::fail(d::err(e)):Sys::ok(n);
+    }
+    case 4: case 16: case 26: {'''),
+    ('''      if (size < sizeof result) return Sys::fail(d::ERANGE_);
+      memcpy(buf, result, sizeof result);
+      return Sys::ok(sizeof result);
+    }
+    case 17:  // ADD_FLOW
+      if (size < 36) return Sys::fail(d::EINVAL_);
+      if (!fill_random(buf + 16, 16)) return Sys::fail(d::EIO_);
+      buf[25] |= 1;
+      return Sys::ok();''',
+     '''      necp_state::Bytes base(reinterpret_cast<uint8_t*>(result),reinterpret_cast<uint8_t*>(result)+sizeof result);
+      size_t n=0;int e=g_necp.result(fd,uuid,std::move(base),buf,size,n,a[1]!=4);
+      return e?Sys::fail(d::err(e)):Sys::ok(n);
+    }
+    case 17: { // ADD_FLOW
+      if (size < 36 || size > 4096) return Sys::fail(d::EINVAL_);
+      uint16_t flags,count;memcpy(&flags,buf+32,2);memcpy(&count,buf+34,2);
+      static constexpr uint8_t empty_agent[16]{};
+      if((flags&~2u)||count||memcmp(buf,empty_agent,16))return Sys::fail(d::ENOTSUP_);
+      necp_state::Id flow{};
+      if(!fill_random(flow.data(),16))return Sys::fail(d::EIO_);
+      flow[9]|=1;int e=g_necp.add_flow(fd,uuid,flow);
+      if(e)return Sys::fail(d::err(e));
+      memcpy(buf+16,flow.data(),16);return Sys::ok();
+    }'''),
+    ('''void net_fd_closed(int fd) { set_inert_ctl(fd, false); }''',
+     '''void net_fd_closed(int fd) { set_inert_ctl(fd, false); }
+void net_necp_before_fork() { g_necp.before_fork(); }
+void net_necp_after_fork(bool child) { g_necp.after_fork(child); }
+void net_necp_reset() { g_necp.reset(); }
+uint64_t net_necp_close_key(int fd) { return g_necp.is_session(fd) ? necp_state::cookie(fd) : 0; }
+void net_necp_closed(uint64_t key) { g_necp.closed(key); }'''),
+    ('case B_necp_open: *out = host(eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK)); return true;',
+     'case B_necp_open: *out = host(g_necp.open(a[0])); return true;'),
+])
+edit("kernel/proc.cpp",[
+    ('namespace idroid::proc {','namespace idroid::trap { void net_necp_before_fork(); void net_necp_after_fork(bool); }\nnamespace idroid::proc {'),
+    ('  pid_t child = ::fork();','  trap::net_necp_before_fork();\n  pid_t child = ::fork();'),
+    ('  const int saved_errno = errno;\n  hostlink::torch_after_fork','  const int saved_errno = errno;\n  trap::net_necp_after_fork(child == 0);\n  hostlink::torch_after_fork'),
+])
+edit("kernel/bsd.cpp",[
+    ('void net_fd_closed(int fd);','void net_fd_closed(int fd);\nvoid net_necp_reset();\nuint64_t net_necp_close_key(int fd);\nvoid net_necp_closed(uint64_t key);'),
+    ('void reset_sync_after_fork() {','void reset_sync_after_fork() {\n  net_necp_reset();'),
+    ('      Sys r = host(close(fd));\n      net_lo_closed(lo);','      uint64_t necp = net_necp_close_key(fd);\n      Sys r = host(close(fd));\n      net_necp_closed(necp);\n      net_lo_closed(lo);'),
+    ('      Sys r = host(dup2(from, to));\n      net_lo_closed(lo);','      uint64_t necp = from == to ? 0 : net_necp_close_key(to);\n      Sys r = host(dup2(from, to));\n      net_necp_closed(necp);\n      net_lo_closed(lo);'),
+    ('      Sys r = host(dup3(from, to, (flags & d::O_CLOEXEC_) ? O_CLOEXEC : 0));\n      net_lo_closed(lo);','      uint64_t necp = net_necp_close_key(to);\n      Sys r = host(dup3(from, to, (flags & d::O_CLOEXEC_) ? O_CLOEXEC : 0));\n      net_necp_closed(necp);\n      net_lo_closed(lo);'),
+])
+for name,dest in [("necp_state.h","kernel"),("necp_state_test.cpp","tests/host")]:
+    p=src/dest/name
+    if p.exists(): raise RuntimeError(f"refuse overwrite {p}")
+    shutil.copyfile(here/name,p)

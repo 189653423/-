@@ -59,5 +59,27 @@ int main(void) {
     assert(!getsockopt(opts[i].fd,opts[i].level,opts[i].opt,&actual,&n)&&n==sizeof actual&&actual==opts[i].value);
   }
   close(tcp);close(udp);puts("PASS guest socket options");
+  // Actual private Darwin NECP syscall ABI (501/502), no Apple SDK header required.
+  int nc=(int)syscall(501,0),nc2=(int)syscall(501,0);assert(nc>=0&&nc2>=0);
+  uint8_t id[16]={0},flow[36]={0},param[]={11,2,0,0,0,17,0},reply[1024];
+  assert(syscall(502,nc,1,id,16,param,sizeof param)==0);
+  assert(syscall(502,nc,3,id,16,reply,sizeof reply)==sizeof param&&!memcmp(reply,param,sizeof param));
+  assert(syscall(502,nc2,3,id,16,reply,sizeof reply)==-1&&errno==ENOENT);
+  assert(syscall(502,nc,17,id,16,flow,sizeof flow)==0);
+  int sock=socket(AF_INET,SOCK_DGRAM,0);assert(sock>=0);
+  assert(!setsockopt(sock,SOL_SOCKET,0x1111,flow+16,16));
+  socklen_t sn=16;assert(!getsockopt(sock,SOL_SOCKET,0x1111,reply,&sn)&&sn==16&&!memcmp(reply,flow+16,16));
+  int listener=socket(AF_INET,SOCK_DGRAM,0);assert(listener>=0);
+  struct sockaddr_in local={.sin_len=16,.sin_family=AF_INET,.sin_addr.s_addr=htonl(INADDR_LOOPBACK)};
+  sn=sizeof local;assert(!bind(listener,(struct sockaddr*)&local,sn)&&!getsockname(listener,(struct sockaddr*)&local,&sn));
+  assert(!connect(sock,(struct sockaddr*)&local,sn));
+  int nr=(int)syscall(502,nc,4,id,16,reply,sizeof reply);
+  assert(nr>36&&reply[36]==11);
+  assert(syscall(502,nc,16,id,16,reply,sizeof reply)==0);
+  close(sock);assert(syscall(502,nc,16,id,16,reply,sizeof reply)==36);
+  assert(syscall(502,nc,18,flow+16,16,NULL,0)==0);
+  assert(syscall(502,nc,2,id,16,NULL,0)==0);
+  assert(syscall(502,nc,4,id,16,reply,sizeof reply)==-1&&errno==ENOENT);
+  close(listener);close(nc2);close(nc);puts("PASS guest NECP registration and actual socket endpoint");
   puts("done");
 }

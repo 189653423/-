@@ -1,0 +1,52 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include "../../kernel/necp_state.h"
+#include <arpa/inet.h>
+#include <poll.h>
+#include <sys/wait.h>
+#include <cassert>
+#include <cstdio>
+using namespace idroid::necp_state;
+int main(){
+ Registry reg;uint8_t params[]={11,2,0,0,0,17,0};
+ for(int i=0;i<1000;i++){
+  int s=reg.open(0),other=reg.open(0);assert(s>=0&&other>=0);
+  Id id{},flow{};id[0]=1;flow[0]=2;flow[9]=1;
+  assert(reg.add(s,id,params,sizeof params)==0);
+  assert(reg.add(s,id,params,sizeof params)==EEXIST);
+  assert(reg.add_flow(s,id,flow)==0&&reg.add_flow(other,id,flow)==ENOENT);
+  uint8_t out[512];size_t n=0;
+  assert(reg.copy_parameters(other,id,out,sizeof out,n)==ENOENT);
+  assert(reg.copy_parameters(s,id,out,1,n)==ERANGE);
+  assert(!reg.copy_parameters(s,id,out,sizeof out,n)&&n==sizeof params&&!memcmp(out,params,n));
+  pollfd ready{s,POLLIN,0};assert(poll(&ready,1,0)==1);
+  int a=socket(AF_INET,SOCK_DGRAM,0),b=socket(AF_INET,SOCK_DGRAM,0);assert(a>=0&&b>=0);
+  sockaddr_in address{};address.sin_family=AF_INET;address.sin_addr.s_addr=htonl(INADDR_LOOPBACK);
+  socklen_t len=sizeof address;
+  assert(!bind(b,reinterpret_cast<sockaddr*>(&address),len));
+  assert(!getsockname(b,reinterpret_cast<sockaddr*>(&address),&len));
+  assert(!reg.associate(a,flow)&&reg.association(a)==flow);
+  Bytes base;word(base,7,0x24);
+  assert(!reg.result(s,id,base,out,sizeof out,n,false)&&n==base.size());
+  assert(poll(&ready,1,0)==0);
+  assert(!reg.result(s,id,base,out,sizeof out,n,true)&&n==0);
+  assert(!connect(a,reinterpret_cast<sockaddr*>(&address),len));
+  assert(!reg.result(s,id,base,out,sizeof out,n,true)&&n>base.size()&&out[9]==11);
+  int dupfd=dup(a);assert(dupfd>=0);close(a);
+  assert(reg.association(dupfd)==flow);
+  assert(!reg.result(s,id,base,out,sizeof out,n,false)&&n>base.size());
+  close(dupfd);
+  assert(!reg.result(s,id,base,out,sizeof out,n,true)&&n==base.size());
+  assert(!reg.remove(s,flow,true)&&reg.remove(s,flow,true)==ENOENT);
+  int copy=dup(s);assert(copy>=0);uint64_t key=cookie(s);close(s);reg.closed(key);
+  assert(!reg.copy_parameters(copy,id,out,sizeof out,n));
+  assert(!reg.remove(copy,id,false)&&reg.remove(copy,id,false)==ENOENT);
+  close(copy);reg.closed(key);int fresh=reg.open(0);assert(fresh>=0);
+  assert(reg.copy_parameters(fresh,id,out,sizeof out,n)==ENOENT);
+  close(fresh);close(other);close(b);
+ }
+ int s=reg.open(0);Id id{};id[0]=3;assert(!reg.add(s,id,params,sizeof params));
+ reg.before_fork();pid_t p=fork();reg.after_fork(p==0);
+ if(!p)_exit(reg.is_session(s)?1:0);
+ int status=0;assert(p>0&&waitpid(p,&status,0)==p&&status==0&&reg.is_session(s));close(s);
+ puts("PASS: 1000 real NECP registration/flow lifecycles, descriptor alias/reuse, endpoint TLVs, readiness, fork isolation");
+}
