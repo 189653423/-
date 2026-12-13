@@ -147,7 +147,7 @@ public:
  void shutdown(){
   if(!started.load(std::memory_order_acquire))return;
   pthread_t t{};bool join=false;
-  {std::lock_guard<std::mutex> h(lock);stopping=true;join=started;t=worker;for(auto& r:requests)if(r.state==State::queued){if(r.pin>=0)close(r.pin);r.pin=-1;r.state=State::done;}wake();}
+  {std::lock_guard<std::mutex> h(lock);stopping=true;join=started;t=worker;for(auto& r:requests)if(r.state==State::queued){if(r.pin>=0)close(r.pin);r.pin=-1;r.error=ECANCELED;r.result=-1;r.state=State::done;}wake();}
   if(join)pthread_join(t,nullptr);
   {std::lock_guard<std::mutex> h(lock);for(auto& r:requests)forget(r);started=false;stopping=false;}
  }
