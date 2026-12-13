@@ -1,0 +1,101 @@
+name: Camera and UI regression gate (no APK)
+on:
+  push:
+    branches: [stability-camera]
+    paths: ['ui-lab/**', 'camera-lab/**', 'staging/**', '.github/workflows/camera-gate.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  firmware-preferences:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - run: bash staging/materialize.sh "$RUNNER_TEMP/idroid-src"
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.26.0"
+          cache: false
+      - name: Test real firmware preference migration and existing suite
+        run: |
+          cd "$RUNNER_TEMP/idroid-src/tools/fwprep"
+          go vet ./...
+          go test -count=1 -v ./...
+  android-ui:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - run: bash staging/materialize.sh "$RUNNER_TEMP/idroid-src"
+      - name: Compile Android resources and all Java UI sources without APK packaging
+        run: |
+          cd "$RUNNER_TEMP/idroid-src"
+          bt="$ANDROID_HOME/build-tools/$(ls "$ANDROID_HOME/build-tools" | sort -V | tail -1)"
+          jar="$ANDROID_HOME/platforms/android-36/android.jar"
+          if [ ! -f "$jar" ]; then "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-36"; fi
+          out="$RUNNER_TEMP/ui-compile"
+          mkdir -p "$out/gen" "$out/classes" "$out/linked"
+          "$bt/aapt2" compile --dir app/res -o "$out/res.zip"
+          "$bt/aapt2" link --debug-mode --output-to-dir -o "$out/linked" -I "$jar" --manifest app/AndroidManifest.xml --java "$out/gen" --custom-package dev.idroid.panel --output-text-symbols "$out/R.txt" --version-code 1 --version-name ui-test "$out/res.zip"
+          # Some aapt2 versions do not emit Java with --output-to-dir.
+          # Reconstruct only from the linked resource IDs, never from guessed stubs.
+          if [ ! -s "$out/gen/dev/idroid/panel/R.java" ]; then
+            python3 - "$out" <<'PY'
+          import sys
+          from pathlib import Path
+          out = Path(sys.argv[1])
+          symbols = out / 'R.txt'
+          if symbols.is_dir():
+              symbols = symbols / 'R.txt'
+          groups = {}
+          for line in symbols.read_text().splitlines():
+              if not line.strip():
+                  continue
+              kind, group, name, value = line.split(maxsplit=3)
+              assert kind in ('int', 'int[]'), line
+              groups.setdefault(group, []).append(f'    public static final {kind} {name} = {value};')
+          assert groups.get('string'), 'linked resources must contain strings'
+          target = out / 'gen/dev/idroid/panel/R.java'
+          target.parent.mkdir(parents=True, exist_ok=True)
+          target.write_text('package dev.idroid.panel;\npublic final class R {\n' + ''.join('  public static final class '+group+' {\n'+'\n'.join(fields)+'\n  }\n' for group,fields in groups.items())+'}\n')
+          PY
+          fi
+          test -s "$out/gen/dev/idroid/panel/R.java"
+          javac --release 8 -Xlint:-options -cp "$jar" -d "$out/classes" $(find app/src "$out/gen" -name "*.java")
+          javac --release 8 -Xlint:-options -d "$out/classes" app/src/dev/idroid/panel/TouchSlots.java tests/host/TouchSlotsTest.java
+          java -cp "$out/classes" dev.idroid.panel.TouchSlotsTest
+          javac --release 8 -Xlint:-options -d "$out/classes" app/src/dev/idroid/panel/CameraPlaneCopy.java tests/host/CameraPlaneCopyTest.java
+          java -cp "$out/classes" dev.idroid.panel.CameraPlaneCopyTest
+          bash scripts/test-stability-host.sh
+  icon-metadata:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - run: bash staging/materialize.sh "$RUNNER_TEMP/idroid-src"
+      - name: Real path resolution and parent metadata lookup regression
+        run: |
+          cd "$RUNNER_TEMP/idroid-src"
+          c++ -std=c++20 -O2 tests/host/bulk_parent_test.cpp kernel/path.cpp kernel/darwin.cpp -o /tmp/ui-parent-test
+          /tmp/ui-parent-test
+          c++ -std=c++20 -O1 -g -fsanitize=undefined -fno-sanitize-recover=all tests/host/bulk_parent_test.cpp kernel/path.cpp kernel/darwin.cpp -o /tmp/ui-parent-ubsan
+          /tmp/ui-parent-ubsan
+      - name: Compare original and optimized real attribute encoder records
+        if: matrix.runner == 'ubuntu-24.04-arm'
+        run: |
+          cd "$RUNNER_TEMP/idroid-src"
+          c++ -std=c++20 -O2 -ffunction-sections -fdata-sections tests/host/bulk_attr_records_test.cpp kernel/path.cpp kernel/darwin.cpp -Wl,--gc-sections -o /tmp/ui-attr-records
+          /tmp/ui-attr-records
+      - name: Compile real Android ARM64 kernel (no APK)
+        if: matrix.runner == 'ubuntu-24.04'
+        run: |
+          cd "$RUNNER_TEMP/idroid-src"
+          export ANDROID_NDK="$ANDROID_HOME/ndk/29.0.14206865"
+          if [ ! -d "$ANDROID_NDK" ]; then "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;29.0.14206865"; fi
+          scripts/build.sh
+          test -s build/android/ikernel

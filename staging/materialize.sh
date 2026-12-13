@@ -31,6 +31,7 @@ cp "$repo/graphics-lab/runtime-boundary.py" "$target/gpu/runtime-boundary.py"
 mv "$target/scripts/gpu-sources.sh" "$target/scripts/gpu-sources-pinned.sh"
 cp "$repo/graphics-lab/gpu-sources-overlay.sh" "$target/scripts/gpu-sources.sh"
 python3 "$repo/ui-lab/apply.py" "$target"
+python3 "$repo/camera-lab/apply.py" "$target"
 chmod +x "$target"/scripts/*.sh
 test -f "$target/gpu/patches/metal2vulkan/0037-Cache-Vulkan-image-format-capability-queries.patch"
 echo "Prepared phase 1 source (no APK build)"
