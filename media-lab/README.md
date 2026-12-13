@@ -1,0 +1,2 @@
+# Independent WebKit/media acceptance
+Test-only branch from fa3a2fbcf7331b5e5b137dca0ab9ff37b2c2e2b1. Native iOS JavaScriptCore standalone test and booted iOS foreground WKWebView DOM, local HTTP fetch, H.264 MP4 and HLS tests. Playback requires advancing time and at least three distinct rendered frame hashes. Local deterministic clips, no TLS bypass. Compilation alone does not count as success. This is not MobileSafari UI or Vivo GPU verification. No Android APK.
