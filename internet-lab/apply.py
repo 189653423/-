@@ -1116,3 +1116,57 @@ edit("kernel/mig.cpp",[
     }
     case gen::MIG_thread_get_state_to_user: {'''),
 ])
+
+
+# Return the actual Darwin NECP interface ABI, consistent with getifaddrs.
+shutil.copyfile(here/"necp_interface.h",src/"kernel/necp_interface.h")
+edit("kernel/bsd_if.cpp",[
+    ('#include "network_v6.h"', '#include "network_v6.h"\n#include "necp_interface.h"'),
+    ('''Sys net_mib(const int* name, unsigned n, uint64_t oldp, uint64_t oldlenp) {''',
+     '''bool net_necp_interface_details(uint32_t index,bool v4,bool v6,necp_interface::Details& out){
+  if(index!=1&&index!=4)return false;
+  const auto info=index==1?NetIfInfo{htonl(0x7f000001),htonl(0xff000000),0}:net_if_info();
+  // Loopback has local routes, not an external default route.
+  out=necp_interface::build(index,info.addr,info.mask,index==4&&v4,index==4&&v6);
+  return true;
+}
+
+Sys net_mib(const int* name, unsigned n, uint64_t oldp, uint64_t oldlenp) {'''),
+    ('return answer(lo ? 1u : 3u);  // SIOCGIFFUNCTIONALTYPE',
+     'return answer(lo ? 1u : 2u);  // SIOCGIFFUNCTIONALTYPE'),
+])
+edit("kernel/bsd_net.cpp",[
+    ('#include "necp_state.h"', '#include "necp_state.h"\n#include "necp_interface.h"'),
+    ('''    struct Interface {
+      char name[16];
+      uint32_t index, generation, type, delegate, flags, mtu;
+    };
+    if (a[3] != 4 || size < sizeof(Interface)) return Sys::fail(d::EINVAL_);
+    uint32_t req_index = 0;
+    memcpy(&req_index, id, sizeof req_index);
+    Interface iface{};
+    if (req_index == kInterfaceIndex) iface = {"en0", kInterfaceIndex, 1, 3, 0, network_policy::interface_flags(ipv4_route(), ipv6_route()), 1500};
+    else if (req_index == 1) iface = {"lo0", 1, 1, 1, 0, 0, 16384};
+    else return Sys::fail(d::ENOENT_);
+    memset(buf, 0, size);
+    memcpy(buf, &iface, sizeof iface);''',
+     '''    if (a[3] != 4 || size < sizeof(necp_interface::Details)) return Sys::fail(d::EINVAL_);
+    uint32_t req_index=0;memcpy(&req_index,id,4);
+    necp_interface::Details iface{};
+    if(!net_necp_interface_details(req_index,req_index==4&&ipv4_route(),req_index==4&&ipv6_route(),iface))
+      return Sys::fail(d::ENOENT_);
+    memcpy(buf,&iface,sizeof iface);'''),
+    ('void net_necp_socket_changed(int fd) { g_necp.socket_changed(fd); }',
+     'void net_necp_socket_changed(int fd) { g_necp.socket_changed(fd); }\nvoid net_necp_tick() { g_necp.tick(); }'),
+])
+# Reuse the existing once-per-second kevent watchdog; no new polling
+# thread, no persistent fd, and no work in processes without NECP clients.
+edit("kernel/kevent.cpp",[
+    ('namespace idroid::trap { void net_necp_socket_changed(int); }',
+     'namespace idroid::trap { void net_necp_socket_changed(int); void net_necp_tick(); }'),
+    ('''      if (now >= watchdog_at) {
+        wl_watchdog();''',
+     '''      if (now >= watchdog_at) {
+        trap::net_necp_tick();
+        wl_watchdog();'''),
+])
