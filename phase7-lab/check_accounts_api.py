@@ -11,6 +11,7 @@ def evaluate(lines):
         "known-type error-domain=none error-code=0",
         "known-type-match=1",
         "accounts-step=missing-account",
+        "missing-account error-domain=none error-code=0",
         "missing-account-empty=1",
         "accounts-step=enumeration",
         "enumeration error-domain=none error-code=0",
