@@ -365,3 +365,114 @@ for name,dest in [("nv12_scale_workspace.h","guest/camera"),("nv12_scale_workspa
     p=src/dest/name
     if p.exists(): raise RuntimeError(f"refuse overwrite {p}")
     shutil.copyfile(here/name,p)
+
+
+# Keep vImage's workspace per stream and per plane, with a bounded size.
+# Exact same scaler and flags; automatic allocation remains the fallback.
+edit("guest/camera/provider.m",[
+    ('#include <Accelerate/Accelerate.h>', '#include <Accelerate/Accelerate.h>\n#include "nv12_scale_workspace.h"'),
+    ('''static bool fill_nv12(CVPixelBufferRef pixel, uint8_t *bytes, size_t width,
+                      size_t height) {''',
+     '''static bool fill_nv12(CVPixelBufferRef pixel, uint8_t *bytes, size_t width,
+                      size_t height, struct NV12ScaleWorkspace workspace[2]) {'''),
+    ('''      err = p ? vImageScale_CbCr8(&src, &dst, NULL, kvImageNoFlags)
+              : vImageScale_Planar8(&src, &dst, NULL, kvImageNoFlags);''',
+     '''      err = nv12_scale(&workspace[p], &src, &dst, p != 0);'''),
+    ('  uint8_t *buf = NULL;\n  int count = 0;',
+     '  uint8_t *buf = NULL;\n  struct NV12ScaleWorkspace workspace[2] = {0};\n  int count = 0;'),
+    ('fill_nv12(pixel, buf + 8, frameWidth, frameHeight)', 'fill_nv12(pixel, buf + 8, frameWidth, frameHeight, workspace)'),
+    ('  free(buf);\n  close(fd);', '  free(buf);\n  nv12_workspace_clear(&workspace[0]);\n  nv12_workspace_clear(&workspace[1]);\n  close(fd);'),
+])
+edit("app/src/dev/idroid/panel/CameraLink.java",[
+    ('            OutputStream out = client.socket.getOutputStream();\n            Size still = stillSize(activity, info, sizes);',
+     '            OutputStream out = client.socket.getOutputStream();\n            client.diagnostics.characteristics(info);\n            Size still = stillSize(activity, info, sizes);'),
+])
+for name,dest in [("nv12_scale_workspace.h","guest/camera"),("nv12_scale_workspace_test.c","tests/host")]:
+    p=src/dest/name
+    if p.exists(): raise RuntimeError(f"refuse overwrite {p}")
+    shutil.copyfile(here/name,p)
+
+
+# Pass valid factory geometry through the existing device capability/profile
+# path. Keep it explicitly nominal: a per-frame zero optical center and OIS
+# are not enough to claim an actual ARKit calibration.
+edit("tools/fwprep/camera.go",[
+    ("HasAutoFocus                        *bool", "HasAutoFocus                        *bool\n\tARCalibration                       *cameraNominalCalibration"),
+    ('''		device["iDroidLensProperties"] = props
+		active = append(active, device)''',
+     '''		device["iDroidLensProperties"] = props
+		delete(device, "iDroidNominalCalibration")
+		if nominal := nominalCameraProfile(name, lens.ARCalibration); nominal != nil {
+			device["iDroidNominalCalibration"] = nominal
+		}
+		active = append(active, device)'''),
+])
+edit("guest/camera/provider.m",[
+    ('#include <unistd.h>', '#include <unistd.h>\n#include "camera_geometry.h"'),
+    ('  struct NV12ScaleWorkspace workspace[2] = {0};\n  int count = 0;',
+     '  struct NV12ScaleWorkspace workspace[2] = {0};\n  NSDictionary *frameMetadata[2] = {nil, nil};\n  size_t metadataWidth[2] = {0}, metadataHeight[2] = {0};\n  int count = 0;'),
+    ('  free(buf);\n  nv12_workspace_clear(&workspace[0]);',
+     '  free(buf);\n  [frameMetadata[0] release];\n  [frameMetadata[1] release];\n  nv12_workspace_clear(&workspace[0]);'),
+    ('''  bool front;
+  int control;''',
+     '''  bool front;
+  struct CameraNominalGeometry nominal;
+  int control;'''),
+    ('''  size_t cropWidth = width, cropHeight = height;
+  if (width * dstHeight > height * dstWidth)
+    cropWidth = (height * dstWidth / dstHeight) & ~(size_t)1;
+  else if (width * dstHeight < height * dstWidth)
+    cropHeight = (width * dstHeight / dstWidth) & ~(size_t)1;
+  // NV12 shares one CbCr pair among four luma samples. Use the same even origin for both planes.
+  const size_t left = ((width - cropWidth) / 2) & ~(size_t)1;
+  const size_t top = ((height - cropHeight) / 2) & ~(size_t)1;''',
+     '''  struct CameraCrop crop;
+  if (!camera_even_crop(width, height, dstWidth, dstHeight, &crop)) {
+    CVPixelBufferUnlockBaseAddress(pixel, 0);
+    return false;
+  }
+  const size_t cropWidth = crop.width, cropHeight = crop.height;
+  const size_t left = crop.left, top = crop.top;'''),
+    ('''          CVBufferSetAttachment(pixel, CFSTR("MetadataDictionary"),
+                                (CFTypeRef) @{@"PortType" : front ? @"PortTypeFront" : @"PortTypeBack"},
+                                kCVAttachmentMode_ShouldPropagate);''',
+     '''          size_t outW = CVPixelBufferGetWidthOfPlane(pixel, 0);
+          size_t outH = CVPixelBufferGetHeightOfPlane(pixel, 0);
+          if (!frameMetadata[tag] || metadataWidth[tag] != outW || metadataHeight[tag] != outH) {
+            NSMutableDictionary *metadata = [NSMutableDictionary dictionaryWithObject:
+                (front ? @"PortTypeFront" : @"PortTypeBack") forKey:@"PortType"];
+            double nominal[9];
+            if (camera_nominal_matrix(&state->nominal, frameWidth, frameHeight, outW, outH, nominal)) {
+              NSMutableArray *values = [NSMutableArray arrayWithCapacity:9];
+              for (int i = 0; i < 9; ++i) [values addObject:@(nominal[i])];
+              metadata[@"iDroidNominalCameraIntrinsicMatrixColumnMajor"] = values;
+              metadata[@"iDroidNominalCalibrationOnly"] = @YES;
+              metadata[@"iDroidNominalModelAssumesFullSensorCrop"] = @YES;
+            }
+            [frameMetadata[tag] release];
+            frameMetadata[tag] = [metadata copy];
+            metadataWidth[tag] = outW;
+            metadataHeight[tag] = outH;
+          }
+          // Do NOT set kCVImageBufferCameraIntrinsicMatrixKey from a static
+          // approximation. OIS, zoom, focus and vendor processing may move K.
+          CVBufferSetAttachment(pixel, CFSTR("MetadataDictionary"),
+                                (CFTypeRef)frameMetadata[tag], kCVAttachmentMode_ShouldPropagate);'''),
+    ('''    state->front = front;
+    state->properties = [device[@"iDroidLensProperties"] mutableCopy];''',
+     '''    state->front = front;
+    NSDictionary *nominal = device[@"iDroidNominalCalibration"];
+    NSArray *k = [nominal isKindOfClass:[NSDictionary class]] ? nominal[@"intrinsics"] : nil;
+    if (!front && [nominal isKindOfClass:[NSDictionary class]] &&
+        [nominal[@"nominalOnly"] boolValue] && [k isKindOfClass:[NSArray class]] && k.count == 5) {
+      state->nominal.sensorWidth = [nominal[@"sensorWidth"] unsignedIntValue];
+      state->nominal.sensorHeight = [nominal[@"sensorHeight"] unsignedIntValue];
+      for (int i = 0; i < 5; ++i) state->nominal.k[i] = [k[i] doubleValue];
+    }
+    state->properties = [device[@"iDroidLensProperties"] mutableCopy];'''),
+])
+for name,dest in [("camera_nominal.go","tools/fwprep"),("camera_nominal_test.go","tools/fwprep"),
+                  ("camera_geometry.h","guest/camera"),("camera_geometry_test.c","tests/host")]:
+    p=src/dest/name
+    if p.exists(): raise RuntimeError(f"refuse overwrite {p}")
+    shutil.copyfile(here/name,p)
