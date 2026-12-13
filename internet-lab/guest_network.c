@@ -17,7 +17,28 @@
 static int resolve(const char *key,const char *name,uint8_t *out,size_t *size) {
   return sysctlbyname(key,out,size,(void*)name,strlen(name));
 }
+
+static void queued_bytes(void) {
+  int rx=socket(AF_INET,SOCK_DGRAM,0),tx=socket(AF_INET,SOCK_DGRAM,0);
+  assert(rx>=0&&tx>=0);
+  struct sockaddr_in addr={.sin_len=sizeof addr,.sin_family=AF_INET,.sin_addr={.s_addr=htonl(INADDR_LOOPBACK)}};
+  assert(!bind(rx,(struct sockaddr*)&addr,sizeof addr));
+  socklen_t len=sizeof addr;assert(!getsockname(rx,(struct sockaddr*)&addr,&len));
+  assert(!connect(tx,(struct sockaddr*)&addr,len));
+  int n=-1;len=sizeof n;assert(!getsockopt(rx,SOL_SOCKET,SO_NREAD,&n,&len)&&n==0&&len==sizeof n);
+  assert(send(tx,"abc",3,0)==3&&send(tx,"1234567",7,0)==7);
+  for(int expected=3;expected<=7;expected+=4){
+    n=-1;len=sizeof n;assert(!getsockopt(rx,SOL_SOCKET,SO_NREAD,&n,&len)&&n==expected);
+    n=-1;len=sizeof n;assert(!getsockopt(rx,SOL_SOCKET,SO_NREAD,&n,&len)&&n==expected);
+    char b[16];assert(recv(rx,b,sizeof b,0)==expected);
+  }
+  n=-1;len=sizeof n;assert(!getsockopt(rx,SOL_SOCKET,SO_NREAD,&n,&len)&&n==0);
+  len=sizeof n;assert(!getsockopt(tx,IPPROTO_IP,0x25e0,&n,&len)&&n==1);
+  close(rx);close(tx);puts("PASS guest SO_NREAD and loopback IP_OUT_IF");
+}
+
 int main(void) {
+  queued_bytes();
   const char* names[]={"net.idroid.resolve4","net.idroid.resolve6","net.idroid.resolveall"};
   for(int i=0;i<3;i++){
     int oid[8];size_t n=8;
