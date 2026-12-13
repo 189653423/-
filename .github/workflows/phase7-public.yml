@@ -40,7 +40,9 @@ jobs:
         run: |
           cd "$RUNNER_TEMP/idroid-src"
           mkdir -p build/guest
-          xcrun --sdk iphoneos clang -arch arm64e -miphoneos-version-min=16.0 -O1 -fobjc-arc -framework Foundation -framework Security "$GITHUB_WORKSPACE/phase7-lab/public_probe.m" -o build/guest/public-probe
+          xcrun --sdk iphoneos clang -arch arm64e -miphoneos-version-min=16.0 -O1 -fobjc-arc -framework Foundation -framework Security -framework Network "$GITHUB_WORKSPACE/phase7-lab/public_probe.m" -o build/guest/public-probe
+          scripts/build-dns.sh
+          cp build/guest-dns/idroid-dns build/guest/
       - uses: actions/upload-artifact@v4
         with:
           name: phase7-guest
@@ -97,7 +99,9 @@ jobs:
           . scripts/device.sh
           dkill
           dput build/android/ikernel "$IK"
+          install -D -m 0755 build/guest/idroid-dns "$root/usr/libexec/idroid-dns"
           scripts/prepare-data.sh
+          build/host/fwprep job -root "$root"
           install -D -m 0755 build/guest/public-probe "$root/usr/local/bin/public-probe"
           (cd "$GITHUB_WORKSPACE/phase7-lab"; python3 -m unittest -v test_audit.py)
           audit_status=0
@@ -111,6 +115,7 @@ jobs:
             if grep -Eq '^(probe-finished|probe-timeout)$' "$root/private/var/tmp/phase7-public.log" 2>/dev/null; then break; fi
             sleep 1
           done
+          if [ -f "$root/private/var/tmp/phase7-dns.log" ]; then cp "$root/private/var/tmp/phase7-dns.log" "$RUNNER_TEMP/dns.log"; fi
           cp "$root/private/var/tmp/phase7-public.log" "$RUNNER_TEMP/public.log"
           cat "$RUNNER_TEMP/public.log"
           grep -q '^probe-finished$' "$RUNNER_TEMP/public.log"
@@ -125,5 +130,6 @@ jobs:
             ${{ runner.temp }}/inventory-errors.log
             ${{ runner.temp }}/inventory-status.txt
             ${{ runner.temp }}/public.log
+            ${{ runner.temp }}/dns.log
             ${{ runner.temp }}/phase7-boot.log
           if-no-files-found: warn
