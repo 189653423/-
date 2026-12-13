@@ -248,3 +248,8 @@ for name, dest in [("bsd_bulk_parent.h","kernel"),("bulk_parent_test.cpp","tests
     p=src/dest/name
     if p.exists(): raise RuntimeError(f"refuse overwrite {p}")
     shutil.copyfile(here/name,p)
+
+
+p=src/"tests/host/bulk_attr_records_test.cpp"
+if p.exists(): raise RuntimeError(f"refuse overwrite {p}")
+shutil.copyfile(here/p.name,p)
