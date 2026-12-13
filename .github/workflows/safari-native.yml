@@ -2,7 +2,7 @@ name: Native MobileSafari acceptance (no APK)
 on:
   push:
     branches: [stability-internet-safari]
-    paths: ['safari-lab/**', '.github/workflows/safari-native.yml']
+    paths: ['safari-lab/**', 'internet-lab/**', '.github/workflows/safari-native.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -124,11 +124,11 @@ jobs:
           curl -fsS http://127.0.0.1:38081/health
           nonce=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["nonce"])' "$proof/challenge.json")
           python3 "$GITHUB_WORKSPACE/safari-lab/stage.py" "$root/System/Library/xpc/launchd.plist" "$nonce"
-          "$IK" --root "$root" --local-dns --log missing,load --panel-port 27042 /sbin/launchd > "$RUNNER_TEMP/safari-boot.log" 2>&1 &
+          "$IK" --root "$root" --local-dns --log missing,load,vm,trap,caller --only MobileSafari,com.apple.WebKit.WebContent,com.apple.WebKit.Networking --panel-port 27042 /sbin/launchd > "$RUNNER_TEMP/safari-boot.log" 2>&1 &
           boot=$!
           trap 'dkill; kill "$server" "$boot" 2>/dev/null || true' EXIT
           found=0
-          for i in $(seq 1 540); do
+          for i in $(seq 1 1050); do
             for pid in $(pgrep -x MobileSafari || true); do
               if [ "$(readlink "/proc/$pid/exe" 2>/dev/null)" = "$IK" ]; then
                 printf 'MobileSafari host pid %s executable %s\n' "$pid" "$IK" > "$RUNNER_TEMP/safari-process.log"

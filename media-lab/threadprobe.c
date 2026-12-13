@@ -26,6 +26,10 @@ int main(void){
   }
   thread_basic_info_data_t basic={0};n=THREAD_BASIC_INFO_COUNT;
   if(thread_info(port,THREAD_BASIC_INFO,(thread_info_t)&basic,&n)||n!=THREAD_BASIC_INFO_COUNT||basic.run_state<1||basic.run_state>5)return 1;
+  int32_t scheduling[5]={0};n=5;
+  if(thread_info(port,10,(thread_info_t)scheduling,&n)||n!=5||scheduling[0]<scheduling[1]||scheduling[1]!=scheduling[2]||scheduling[3]!=0||scheduling[4]!=-1)return 1;
+  n=4;
+  if(thread_info(port,10,(thread_info_t)scheduling,&n)!=KERN_INVALID_ARGUMENT)return 1;
   n=1;
   if(thread_info(port,THREAD_IDENTIFIER_INFO,(thread_info_t)&ident,&n)==KERN_SUCCESS)return 1;
   for(int wait=0;wait<1000&&!atomic_load(&worker_id);wait++)usleep(1000);
@@ -33,5 +37,5 @@ int main(void){
   atomic_store(&release_worker,1);void *status=NULL;
   if(pthread_join(t,&status)||status)return 1;
  }
- puts("100 live pthread identities and basic accounting verified");puts("done");return 0;
+ puts("100 live pthread identities, accounting and timeshare policy verified");puts("done");return 0;
 }

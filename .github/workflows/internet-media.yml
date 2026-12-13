@@ -2,7 +2,7 @@ name: Native iOS WebKit and media acceptance (no APK)
 on:
   push:
     branches: [stability-internet-media-tests]
-    paths: ['media-lab/**', '.github/workflows/internet-media.yml']
+    paths: ['media-lab/**', 'internet-lab/**', '.github/workflows/internet-media.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -115,6 +115,17 @@ jobs:
           curl -fsSL --retry 5 --retry-all-errors -C - -o "$IDROID_LOCAL_DIR/fw.ipsw" "$IPSW_URL"
           build/host/fwprep install -local-ipsw -firmware "$IDROID_LOCAL_DIR/firmware" -root "$IDROID_LOCAL_DIR/root" -ikernel "$PWD/build/android/ikernel" < "$IDROID_LOCAL_DIR/fw.ipsw" 2>&1 | grep -v '^progress ' | tail -60
           rm -f "$IDROID_LOCAL_DIR/fw.ipsw"
+      - name: Resolve previous native fault instructions from exact firmware
+        run: |
+          set -euxo pipefail
+          cache=$(find "$IDROID_LOCAL_DIR/root" -name dyld_shared_cache_arm64e -print -quit)
+          test -n "$cache"
+          python3 "$GITHUB_WORKSPACE/media-lab/fault_instructions.py" "$cache" 0x246168e80 0x246168b68 0x2461693ec 0x246101f2c 0x19b2243c4 0x19b22413c 0x19a602908 0x19b1e5a9c 0x19a5f1360 2>&1 | tee "$RUNNER_TEMP/fault-instructions.log"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: exact-native-fault-instructions
+          path: ${{ runner.temp }}/fault-instructions.log
+          if-no-files-found: error
       - name: Execute JavaScriptCore in native guest
         id: js
         continue-on-error: true
@@ -193,7 +204,7 @@ jobs:
           rm -f "$root/private/var/idroid/home-ready"
           python3 "$GITHUB_WORKSPACE/media-lab/stage_job.py" "$root/System/Library/xpc/launchd.plist"
           test -s "$root/System/Library/Caches/idroid/registry.bin"
-          "$IK" --root "$root" --local-dns --log missing,load --only lsd,idroid-installd,installd,videocodecd,decodeprobe,rawdecode --guest-env OS_ACTIVITY_DT_MODE=1 --panel-port 27042 /sbin/launchd > "$RUNNER_TEMP/boot.log" 2>&1 &
+          "$IK" --root "$root" --local-dns --log missing,load,vm,trap,caller --only videocodecd,com.apple.WebKit.WebContent,com.apple.WebKit.Networking,GuestWebProbe --guest-env OS_ACTIVITY_DT_MODE=1 --panel-port 27042 /sbin/launchd > "$RUNNER_TEMP/boot.log" 2>&1 &
           boot=$!
           trap 'dkill; kill "$boot" "$(cat "$RUNNER_TEMP/server.pid")" 2>/dev/null || true' EXIT
           # Collect real guest stacks during a stall, without touching unrelated host processes.

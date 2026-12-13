@@ -1,7 +1,7 @@
 name: Native HTTP2 HTTP3 with iOS system trust services (no APK)
 on:
   push:
-    branches: [stability-internet-quic-services]
+    branches: [stability-internet-quic-services, stability-internet-necp-next]
     paths: ['quic-lab/**', 'internet-lab/**', '.github/workflows/quic-services.yml']
   workflow_dispatch:
 permissions:
