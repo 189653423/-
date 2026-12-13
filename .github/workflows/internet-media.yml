@@ -1,0 +1,366 @@
+name: Native iOS WebKit and media acceptance (no APK)
+on:
+  push:
+    branches: [stability-internet-media-tests]
+    paths: ['media-lab/**', 'internet-lab/**', '.github/workflows/internet-media.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: internet-media-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  NDK_VERSION: 29.0.14206865
+  IPSW_URL: https://updates.cdn-apple.com/2026FallFCS/c88fcdd7-5c0b-4f57-81f3-42fc081327fc/iPhone14,7_27.2.1_24B156_Restore.ipsw
+jobs:
+  kernel:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - run: bash staging/materialize.sh "$RUNNER_TEMP/idroid-src"
+      - name: Build ARM64 kernel
+        run: |
+          cd "$RUNNER_TEMP/idroid-src"
+          export ANDROID_NDK="$ANDROID_HOME/ndk/$NDK_VERSION"
+          if [ ! -d "$ANDROID_NDK" ]; then "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;$NDK_VERSION"; fi
+          scripts/build.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: media-kernel
+          path: ${{ runner.temp }}/idroid-src/build/android/ikernel
+          if-no-files-found: error
+  guest-binaries:
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - run: bash staging/materialize.sh "$RUNNER_TEMP/idroid-src"
+      - name: Build real iOS arm64e network tests
+        run: |
+          cd "$RUNNER_TEMP/idroid-src"
+          mkdir -p build/guest
+          xcrun --sdk iphoneos clang -arch arm64e -miphoneos-version-min=16.0 -O1 -fobjc-arc -framework Foundation -framework JavaScriptCore "$GITHUB_WORKSPACE/media-lab/jsprobe.m" -o build/guest/jsprobe
+          app=build/guest/GuestWebProbe.app
+          mkdir -p "$app"
+          cp "$GITHUB_WORKSPACE/media-lab/Info.plist" "$app/Info.plist"
+          xcrun --sdk iphoneos clang -arch arm64e -miphoneos-version-min=16.0 -O1 -fobjc-arc -framework UIKit -framework Foundation -framework WebKit "$GITHUB_WORKSPACE/media-lab/WebProbe.m" -o "$app/GuestWebProbe"
+          codesign -fs - "$app"
+          xcrun --sdk iphoneos clang -arch arm64e -miphoneos-version-min=16.0 -O1 -fobjc-arc -framework Foundation -framework CoreServices "$GITHUB_WORKSPACE/media-lab/launchprobe.m" -o build/guest/launchprobe
+          codesign -fs - --entitlements guest/installer/entitlements.plist build/guest/launchprobe
+          xcrun --sdk iphoneos clang -arch arm64e -miphoneos-version-min=16.0 -O1 -fobjc-arc -framework Foundation -framework AVFoundation -framework VideoToolbox -framework CoreMedia -framework CoreVideo "$GITHUB_WORKSPACE/media-lab/decodeprobe.m" -o build/guest/decodeprobe
+          xcrun --sdk iphoneos clang -arch arm64e -miphoneos-version-min=16.0 -O1 -fobjc-arc -framework Foundation -framework VideoToolbox -framework CoreMedia -framework CoreVideo "$GITHUB_WORKSPACE/media-lab/rawdecode.m" -o build/guest/rawdecode
+          xcrun --sdk iphoneos clang -arch arm64e -miphoneos-version-min=16.0 -O1 -Wall -Wextra "$GITHUB_WORKSPACE/media-lab/media_sequence.c" -o build/guest/media-sequence
+          xcrun --sdk iphoneos clang -arch arm64e -miphoneos-version-min=16.0 -O1 -Wall -Wextra "$GITHUB_WORKSPACE/media-lab/threadprobe.c" -o build/guest/threadprobe
+          xcrun --sdk iphoneos clang -arch arm64e -miphoneos-version-min=16.0 -O1 -Wall -Wextra "$GITHUB_WORKSPACE/media-lab/gigacage_probe.c" -o build/guest/gigacage-probe
+          xcrun --sdk iphoneos clang -arch arm64e -miphoneos-version-min=16.0 -O1 -Wall -Wextra "$GITHUB_WORKSPACE/media-lab/halfclose_probe.c" -o build/guest/halfclose-probe
+          xcrun --sdk iphoneos clang -arch arm64e -miphoneos-version-min=16.0 -O1 -fobjc-arc -framework Foundation "$GITHUB_WORKSPACE/media-lab/closeprobe.m" -o build/guest/closeprobe
+          scripts/build-dns.sh
+          python3 "$GITHUB_WORKSPACE/media-lab/instrument_installer.py" guest/installer/idroid-installd.m
+          scripts/build-installer.sh
+          # Audio is optional in the upstream Docker boot and this video fixture is muted.
+          if xcrun --sdk iphoneos --show-sdk-path >/dev/null && [ -f "$(xcrun --sdk iphoneos --show-sdk-path)/System/Library/Frameworks/CoreAudio.framework/Headers/AudioServerPlugIn.h" ]; then
+            scripts/build-audio.sh
+          else
+            echo "iOS SDK lacks AudioServerPlugIn.h; muted video only, no audio acceptance claim"
+          fi
+          cp build/guest-dns/idroid-dns build/guest/
+          cp build/guest-installer/idroid-installd build/guest/
+          if [ -f build/guest-audio/iDroidAudio.driver/iDroidAudio ]; then cp -a build/guest-audio/iDroidAudio.driver build/guest/; fi
+          tar -cf "$RUNNER_TEMP/media-guest.tar" -C build/guest .
+      - uses: actions/upload-artifact@v4
+        with:
+          name: media-guest
+          path: ${{ runner.temp }}/media-guest.tar
+          if-no-files-found: error
+  execute:
+    needs: [kernel, guest-binaries]
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 90
+    env:
+      IDROID_TARGET: local
+    steps:
+      - uses: actions/checkout@v4
+      - run: bash staging/materialize.sh "$RUNNER_TEMP/idroid-src"
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26.0'
+          cache: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: media-kernel
+          path: ${{ runner.temp }}/idroid-src/build/android
+      - uses: actions/download-artifact@v4
+        with:
+          name: media-guest
+          path: ${{ runner.temp }}/media-artifact
+      - name: Set local runtime path
+        run: echo "IDROID_LOCAL_DIR=$RUNNER_TEMP/idroid-local" >> "$GITHUB_ENV"
+      - name: Reclaim unused SDK space on disposable ARM64 runner
+        run: |
+          df -h /
+          for dir in /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/share/boost /usr/local/share/powershell /opt/hostedtoolcache/CodeQL; do
+            if [ -d "$dir" ]; then sudo du -sh "$dir"; sudo rm -rf -- "$dir"; fi
+          done
+          if command -v docker >/dev/null; then sudo docker image prune -af || true; fi
+          df -h /
+      - name: Prepare real firmware as upstream CI does
+        run: |
+          set -euxo pipefail
+          cd "$RUNNER_TEMP/idroid-src"
+          mkdir -p "$IDROID_LOCAL_DIR"
+          df -h "$IDROID_LOCAL_DIR"
+          test "$(df --output=avail -BG "$IDROID_LOCAL_DIR" | tail -1 | tr -dc 0-9)" -ge 40
+          mkdir -p build/guest
+          tar -xf "$RUNNER_TEMP/media-artifact/media-guest.tar" -C build/guest
+          chmod 755 build/android/ikernel build/guest/jsprobe build/guest/launchprobe build/guest/idroid-dns build/guest/idroid-installd build/guest/decodeprobe build/guest/rawdecode build/guest/media-sequence build/guest/threadprobe build/guest/gigacage-probe build/guest/halfclose-probe build/guest/closeprobe
+          scripts/build-fwprep.sh host
+          curl -fsSL --retry 5 --retry-all-errors -C - -o "$IDROID_LOCAL_DIR/fw.ipsw" "$IPSW_URL"
+          build/host/fwprep install -local-ipsw -firmware "$IDROID_LOCAL_DIR/firmware" -root "$IDROID_LOCAL_DIR/root" -ikernel "$PWD/build/android/ikernel" < "$IDROID_LOCAL_DIR/fw.ipsw" 2>&1 | grep -v '^progress ' | tail -60
+          rm -f "$IDROID_LOCAL_DIR/fw.ipsw"
+      - name: Verify native Gigacage reservation before full boot
+        run: |
+          set -euxo pipefail
+          cd "$RUNNER_TEMP/idroid-src"
+          timeout 45 scripts/run.sh /usr/local/bin/gigacage-probe 2>&1 | tee "$RUNNER_TEMP/gigacage.log"
+          grep -q '^done$' "$RUNNER_TEMP/gigacage.log"
+      - name: Execute JavaScriptCore in native guest
+        id: js
+        continue-on-error: true
+        run: |
+          set -euxo pipefail
+          cd "$RUNNER_TEMP/idroid-src"
+          timeout 180 scripts/run.sh /usr/local/bin/jsprobe 2>&1 | tee "$RUNNER_TEMP/jsprobe.log"
+          grep -q '^done$' "$RUNNER_TEMP/jsprobe.log"
+      - name: Verify native pthread identity and thread accounting
+        run: |
+          set -euxo pipefail
+          cd "$RUNNER_TEMP/idroid-src"
+          timeout 90 scripts/run.sh /usr/local/bin/threadprobe 2>&1 | tee "$RUNNER_TEMP/threadprobe.log"
+          grep -q '^done$' "$RUNNER_TEMP/threadprobe.log"
+      - name: Prepare local HTTP media fixtures
+        run: |
+          set -euxo pipefail
+          if ! command -v ffmpeg >/dev/null; then sudo apt-get update -qq; sudo apt-get install -y --no-install-recommends ffmpeg; fi
+          mkdir -p "$RUNNER_TEMP/web-fixture"
+          cd "$RUNNER_TEMP/web-fixture"
+          cp "$GITHUB_WORKSPACE/media-lab/index.html" .
+          echo '{"value":42}' > payload.json
+          ffmpeg -hide_banner -loglevel error -f lavfi -i testsrc2=size=320x180:rate=24 -t 6 -c:v libx264 -pix_fmt yuv420p -g 24 -bf 0 -x264-params aud=1 -movflags +faststart -an clip.mp4
+          python3 "$GITHUB_WORKSPACE/media-lab/pack_h264.py" clip.mp4 clip.idh
+          ffmpeg -hide_banner -loglevel error -i clip.mp4 -c copy -hls_time 1 -hls_playlist_type vod -hls_segment_filename 'part%02d.ts' clip.m3u8
+          python3 "$GITHUB_WORKSPACE/media-lab/server.py" "$PWD" > "$RUNNER_TEMP/http.log" 2>&1 &
+          echo "$!" > "$RUNNER_TEMP/server.pid"
+          for i in $(seq 1 50); do if curl -fsS http://127.0.0.1:38080/payload.json; then break; fi; sleep 0.1; done
+          curl -fsS -H 'Range: bytes=0-31' http://127.0.0.1:38080/clip.mp4 -o "$RUNNER_TEMP/range"
+          test "$(wc -c < "$RUNNER_TEMP/range")" = 32
+      - name: Boot iOS and run foreground WebKit app
+        id: web
+        continue-on-error: true
+        run: |
+          set -euxo pipefail
+          cd "$RUNNER_TEMP/idroid-src"
+          root="$IDROID_LOCAL_DIR/root"
+          mkdir -p "$root/usr/libexec" "$root/usr/local/bin" "$root/Applications"
+          cp build/guest/idroid-dns build/guest/idroid-installd "$root/usr/libexec/"
+          cp build/guest/launchprobe build/guest/decodeprobe build/guest/rawdecode build/guest/media-sequence "$root/usr/local/bin/"
+          mkdir -p "$root/Library/Audio/Plug-Ins/HAL"
+          if [ -f build/guest/iDroidAudio.driver/iDroidAudio ]; then cp -a build/guest/iDroidAudio.driver "$root/Library/Audio/Plug-Ins/HAL/"; fi
+          . scripts/device.sh
+          dkill
+          dput build/android/ikernel "$IK"
+          scripts/prepare-data.sh
+          build/host/fwprep job -root "$root"
+          for f in clip.mp4 clip.idh; do
+            install -D -m 0644 "$RUNNER_TEMP/web-fixture/$f" "$root/usr/local/share/idroid-media/$f"
+            cmp "$RUNNER_TEMP/web-fixture/$f" "$root/usr/local/share/idroid-media/$f"
+          done
+          inbox="$root/private/var/mobile/Media/iDroidInbox"
+          mkdir -p "$inbox/web-probe/Payload" "$root/private/var/idroid/install-jobs"
+          cp -a build/guest/GuestWebProbe.app "$inbox/web-probe/Payload/"
+          printf 'web-probe\n' > "$root/private/var/idroid/install-jobs/web-probe"
+          rm -f "$root/private/var/idroid/home-ready"
+          python3 "$GITHUB_WORKSPACE/media-lab/stage_job.py" "$root/System/Library/xpc/launchd.plist"
+          test -s "$root/System/Library/Caches/idroid/registry.bin"
+          "$IK" --root "$root" --local-dns --log missing,load --only videocodecd,com.apple.WebKit.WebContent,com.apple.WebKit.Networking,GuestWebProbe --guest-env OS_ACTIVITY_DT_MODE=1 --panel-port 27042 /sbin/launchd > "$RUNNER_TEMP/boot.log" 2>&1 &
+          boot=$!
+          trap 'dkill; kill "$boot" "$(cat "$RUNNER_TEMP/server.pid")" 2>/dev/null || true' EXIT
+          # Collect real guest stacks during a stall, without touching unrelated host processes.
+          (
+            sleep 300
+            for name in lsd SpringBoard installd videocodecd idroid-installd; do
+              for pid in $(pgrep -x "$name" || true); do
+                if [ "$(readlink "/proc/$pid/exe" 2>/dev/null)" = "$IK" ]; then
+                  echo "dump $name host pid $pid"
+                  kill -30 "$pid" || true
+                  sleep 3
+                fi
+              done
+            done
+          ) > "$RUNNER_TEMP/thread-dump.log" 2>&1 &
+          sampler=$!
+          status=0
+          python3 "$GITHUB_WORKSPACE/media-lab/await_report.py" "$root" "$RUNNER_TEMP/web-report.json" || status=$?
+          kill "$sampler" 2>/dev/null || true
+          for f in decode-boot raw-boot media-sequence; do
+            cp "$root/private/var/tmp/$f.log" "$RUNNER_TEMP/$f.log" 2>/dev/null || true
+            grep -q '^done$' "$RUNNER_TEMP/$f.log" || status=1
+          done
+          cp "$root/private/var/tmp/software-boot.log" "$RUNNER_TEMP/software-boot.log" 2>/dev/null || true
+          cache=$(find "$root" -name dyld_shared_cache_arm64e -print -quit)
+          if [ -n "$cache" ]; then
+            python3 "$GITHUB_WORKSPACE/media-lab/cache_report.py" "$cache" "$RUNNER_TEMP/boot.log" > "$RUNNER_TEMP/cache-report.log" 2>&1 || true
+          fi
+          cp "$inbox/.results/web-probe" "$RUNNER_TEMP/install-receipt.log" 2>/dev/null || true
+          cp "$root/private/var/idroid/home-ready" "$RUNNER_TEMP/home-ready.log" 2>/dev/null || true
+          ps -eo pid,ppid,stat,args | grep -E "ikernel|launchprobe|GuestWebProbe" | tail -100 > "$RUNNER_TEMP/guest-processes.log" || true
+          cp "$root/private/var/tmp/installer-diagnostic.log" "$RUNNER_TEMP/installer-diagnostic.log" 2>/dev/null || true
+          cp "$root/private/var/tmp/webprobe-launch.log" "$RUNNER_TEMP/launcher.log" 2>/dev/null || true
+          exit "$status"
+      - name: Require actual JavaScript and media results
+        if: always()
+        run: |
+          test '${{ steps.js.outcome }}' = success
+          # Standalone probes are diagnostics; the same binaries must also
+          # complete under the actual guest launchd with system services.
+          test '${{ steps.web.outcome }}' = success
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: internet-media-logs
+          path: |
+            ${{ runner.temp }}/gigacage.log
+            ${{ runner.temp }}/jsprobe.log
+            ${{ runner.temp }}/threadprobe.log
+            ${{ runner.temp }}/http.log
+            ${{ runner.temp }}/boot.log
+            ${{ runner.temp }}/web-report.json
+            ${{ runner.temp }}/decode.log
+            ${{ runner.temp }}/raw.log
+            ${{ runner.temp }}/decode-boot.log
+            ${{ runner.temp }}/raw-boot.log
+            ${{ runner.temp }}/install-receipt.log
+            ${{ runner.temp }}/home-ready.log
+            ${{ runner.temp }}/media-sequence.log
+            ${{ runner.temp }}/software-boot.log
+            ${{ runner.temp }}/cache-report.log
+            ${{ runner.temp }}/thread-dump.log
+            ${{ runner.temp }}/installer-diagnostic.log
+            ${{ runner.temp }}/launcher.log
+            ${{ runner.temp }}/guest-processes.log
+          if-no-files-found: warn
+
+  fast-media:
+    needs: [kernel, guest-binaries]
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 18
+    env:
+      IDROID_TARGET: local
+    steps:
+      - uses: actions/checkout@v4
+      - run: bash staging/materialize.sh "$RUNNER_TEMP/idroid-src"
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26.0'
+          cache: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: media-kernel
+          path: ${{ runner.temp }}/idroid-src/build/android
+      - uses: actions/download-artifact@v4
+        with:
+          name: media-guest
+          path: ${{ runner.temp }}/media-artifact
+      - name: Set local runtime path
+        run: echo "IDROID_LOCAL_DIR=$RUNNER_TEMP/idroid-local" >> "$GITHUB_ENV"
+      - name: Reclaim unused SDK space on disposable ARM64 runner
+        run: |
+          df -h /
+          for dir in /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/share/boost /usr/local/share/powershell /opt/hostedtoolcache/CodeQL; do
+            if [ -d "$dir" ]; then sudo du -sh "$dir"; sudo rm -rf -- "$dir"; fi
+          done
+          if command -v docker >/dev/null; then sudo docker image prune -af || true; fi
+          df -h /
+      - name: Prepare real firmware as upstream CI does
+        run: |
+          set -euxo pipefail
+          cd "$RUNNER_TEMP/idroid-src"
+          mkdir -p "$IDROID_LOCAL_DIR"
+          df -h "$IDROID_LOCAL_DIR"
+          test "$(df --output=avail -BG "$IDROID_LOCAL_DIR" | tail -1 | tr -dc 0-9)" -ge 40
+          mkdir -p build/guest
+          tar -xf "$RUNNER_TEMP/media-artifact/media-guest.tar" -C build/guest
+          chmod 755 build/android/ikernel build/guest/jsprobe build/guest/launchprobe build/guest/idroid-dns build/guest/idroid-installd build/guest/decodeprobe build/guest/rawdecode build/guest/media-sequence build/guest/threadprobe build/guest/gigacage-probe build/guest/halfclose-probe build/guest/closeprobe
+          scripts/build-fwprep.sh host
+          curl -fsSL --retry 5 --retry-all-errors -C - -o "$IDROID_LOCAL_DIR/fw.ipsw" "$IPSW_URL"
+          build/host/fwprep install -local-ipsw -firmware "$IDROID_LOCAL_DIR/firmware" -root "$IDROID_LOCAL_DIR/root" -ikernel "$PWD/build/android/ikernel" < "$IDROID_LOCAL_DIR/fw.ipsw" 2>&1 | grep -v '^progress ' | tail -60
+          rm -f "$IDROID_LOCAL_DIR/fw.ipsw"
+      - name: Reproduce actual WebKit virtual-memory allocation
+        run: |
+          set -euxo pipefail
+          cd "$RUNNER_TEMP/idroid-src"
+          timeout 45 scripts/run.sh /usr/local/bin/gigacage-probe 2>&1 | tee "$RUNNER_TEMP/gigacage.log"
+          grep -q '^done$' "$RUNNER_TEMP/gigacage.log"
+      - name: Verify native TCP FIN notification and remaining payload
+        run: |
+          set -euxo pipefail
+          cd "$RUNNER_TEMP/idroid-src"
+          timeout 45 scripts/run.sh /usr/local/bin/halfclose-probe 2>&1 | tee "$RUNNER_TEMP/halfclose.log"
+          grep -q '^done$' "$RUNNER_TEMP/halfclose.log"
+      - name: Fast real MP4 and HTTP tests without waiting for SpringBoard
+        run: |
+          set -euxo pipefail
+          cd "$RUNNER_TEMP/idroid-src"
+          root="$IDROID_LOCAL_DIR/root"
+          . scripts/device.sh
+          dkill
+          dput build/android/ikernel "$IK"
+          scripts/prepare-data.sh
+          install -D -m 0755 build/guest/decodeprobe "$root/usr/local/bin/decodeprobe"
+          install -D -m 0755 build/guest/media-sequence "$root/usr/local/bin/media-sequence"
+          install -D -m 0755 build/guest/closeprobe "$root/usr/local/bin/closeprobe"
+          install -D -m 0755 build/guest/idroid-dns "$root/usr/libexec/idroid-dns"
+          build/host/fwprep job -root "$root"
+          mkdir -p "$root/usr/local/share/idroid-media"
+          if ! command -v ffmpeg >/dev/null; then sudo apt-get update -qq; sudo apt-get install -y --no-install-recommends ffmpeg; fi
+          ffmpeg -hide_banner -loglevel error -f lavfi -i testsrc2=size=320x180:rate=24 -t 6 -c:v libx264 -pix_fmt yuv420p -g 24 -bf 0 -x264-params aud=1 -movflags +faststart -an "$root/usr/local/share/idroid-media/clip.mp4"
+          python3 "$GITHUB_WORKSPACE/media-lab/server.py" "$root/usr/local/share/idroid-media" > "$RUNNER_TEMP/fast-server.log" 2>&1 &
+          server=$!
+          trap 'dkill; kill "$server" 2>/dev/null || true' EXIT
+          for i in $(seq 1 30); do if curl -fsS http://127.0.0.1:38080/close-test; then break; fi; sleep .1; done
+          python3 "$GITHUB_WORKSPACE/media-lab/stage_fast.py" "$root/System/Library/xpc/launchd.plist"
+          "$IK" --root "$root" --local-dns --log missing,load,trap --only decodeprobe,closeprobe --panel-port 27042 /sbin/launchd > "$RUNNER_TEMP/fast-boot.log" 2>&1 &
+          boot=$!
+          trap 'dkill; kill "$boot" "$server" 2>/dev/null || true' EXIT
+          for i in $(seq 1 120); do
+            if grep -q '^fast-result=' "$root/private/var/tmp/fast-sequence.log" 2>/dev/null &&
+               grep -q '^http-result=' "$root/private/var/tmp/fast-http.log" 2>/dev/null; then break; fi
+            sleep 1
+          done
+          for name in decodeprobe mediaplaybackd; do
+            for pid in $(pgrep -x "$name" || true); do
+              if [ "$(readlink "/proc/$pid/exe" 2>/dev/null)" = "$IK" ]; then kill -30 "$pid" || true; fi
+            done
+          done
+          status=0
+          for f in fast-mp4 fast-sequence fast-http; do
+            cp "$root/private/var/tmp/$f.log" "$RUNNER_TEMP/$f.log" || status=1
+          done
+          grep -q '^fast-result=0$' "$RUNNER_TEMP/fast-sequence.log" || status=1
+          grep -q '^done$' "$RUNNER_TEMP/fast-mp4.log" || status=1
+          grep -q '^http-result=0$' "$RUNNER_TEMP/fast-http.log" || status=1
+          grep -q '^done$' "$RUNNER_TEMP/fast-http.log" || status=1
+          exit "$status"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: fast-native-media-logs
+          path: |
+            ${{ runner.temp }}/gigacage.log
+            ${{ runner.temp }}/fast-mp4.log
+            ${{ runner.temp }}/fast-sequence.log
+            ${{ runner.temp }}/fast-http.log
+            ${{ runner.temp }}/fast-server.log
+            ${{ runner.temp }}/halfclose.log
+            ${{ runner.temp }}/fast-boot.log
+          if-no-files-found: warn

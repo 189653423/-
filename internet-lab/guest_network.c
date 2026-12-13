@@ -83,6 +83,17 @@ int main(void) {
   // Actual private Darwin NECP syscall ABI (501/502), no Apple SDK header required.
   int nc=(int)syscall(501,0),nc2=(int)syscall(501,0);assert(nc>=0&&nc2>=0);
   uint8_t id[16]={0},flow[36]={0},param[]={11,2,0,0,0,17,0},reply[1024];
+  uint32_t loop_index=if_nametoindex("lo0"),iface_index=0,iface_type=0,iface_mtu=0,mask=0;
+  memset(reply,0xa5,sizeof reply);
+  assert(loop_index==1&&syscall(502,nc,9,&loop_index,4,reply,sizeof reply)==0);
+  memcpy(&iface_index,reply+24,4);memcpy(&iface_type,reply+32,4);
+  memcpy(&iface_mtu,reply+44,4);memcpy(&mask,reply+92,4);
+  assert(!strcmp((char*)reply,"lo0")&&iface_index==loop_index&&iface_type==1&&iface_mtu==16384&&mask==htonl(0xff000000));
+  assert(reply[116]==0xa5);
+  assert(syscall(502,nc,9,&loop_index,4,reply,115)==-1&&errno==EINVAL);
+  uint32_t invalid_index=0;
+  assert(syscall(502,nc,9,&invalid_index,4,reply,sizeof reply)==-1&&errno==ENOENT);
+  puts("PASS guest NECP interface ABI and bounds");
   assert(syscall(502,nc,1,id,16,param,sizeof param)==0);
   assert(syscall(502,nc,3,id,16,reply,sizeof reply)==sizeof param&&!memcmp(reply,param,sizeof param));
   assert(syscall(502,nc2,3,id,16,reply,sizeof reply)==-1&&errno==ENOENT);

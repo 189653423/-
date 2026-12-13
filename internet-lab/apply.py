@@ -1001,3 +1001,405 @@ edit("tests/guest/network.c",[
   }
   struct kevent64_s ev = {.ident = fd, .filter = sock_filter, .flags = EV_ADD | EV_ONESHOT,'''),
 ])
+
+
+# Mach THREAD_IDENTIFIER_INFO / THREAD_BASIC_INFO for real guest pthreads.
+# Publish the new thread's identity before bsdthread_create returns; a
+# concurrent thread_info immediately after pthread_create must see it.
+shutil.copyfile(here/"thread_accounting.h",src/"kernel/thread_accounting.h")
+edit("kernel/threads.h",[
+    ('uint32_t tsd_offset;', 'uint32_t tsd_offset;\n  uint64_t dispatch_queue_offset;'),
+    ('void spawn(const GuestRegs& r, uint32_t thread_port);','int spawn(const GuestRegs& r, uint32_t thread_port);'),
+])
+edit("kernel/bsd.cpp",[
+    ('''        memcpy(&threads::g_reg.tsd_offset, data + 24, 4);''',
+     '''        memcpy(&threads::g_reg.tsd_offset, data + 24, 4);
+        uint64_t dispatch_offset = 0;
+        memcpy(&dispatch_offset, data + 8, 8);
+        const uint64_t tsd_offset = threads::g_reg.tsd_offset;
+        const uint64_t pthsize = threads::g_reg.pthread_size;
+        threads::g_reg.dispatch_queue_offset = tsd_offset <= pthsize &&
+            pthsize - tsd_offset >= sizeof(uint64_t) &&
+            dispatch_offset <= pthsize - tsd_offset - sizeof(uint64_t) ? dispatch_offset : 0;'''),
+])
+edit("kernel/threads.cpp",[
+    ('#include <new>', '#include <new>\n#include <memory>'),
+    ('  Worker* worker = nullptr;\n};','  Worker* worker = nullptr;\n  std::shared_ptr<std::atomic<int>> ready{};\n};'),
+    ('''  th->thread_port = s.port;
+  ILOG(kTrap, "  thread port %#x is host tid %d", s.port, th->host_tid);''',
+     '''  if (s.worker) __atomic_store_n(&th->thread_port,s.port,__ATOMIC_RELEASE);
+  ILOG(kTrap, "  thread port %#x is host tid %d", s.port, th->host_tid);'''),
+    ('''  th->tsd = s.regs.x18;
+  set_port_slot(s.regs);
+  idroid_enter_guest_regs(&s.regs.x[0]);''',
+     '''  __atomic_store_n(&th->tsd,s.regs.x18,__ATOMIC_RELEASE);
+  set_port_slot(s.regs);
+  __atomic_store_n(&th->thread_port,s.port,__ATOMIC_RELEASE);
+  if(s.ready){
+    s.ready->store(1,std::memory_order_release);
+    futex(s.ready.get(),FUTEX_WAKE_PRIVATE,1);
+    s.ready.reset();
+  }
+  idroid_enter_guest_regs(&s.regs.x[0]);'''),
+    ('''void spawn(const GuestRegs& r, uint32_t port) {
+  auto* s = new Start{r, port};''',
+     '''int spawn(const GuestRegs& r, uint32_t port) {
+  auto ready = std::make_shared<std::atomic<int>>(0);
+  auto* s = new Start{r, port};
+  s->ready = ready;'''),
+    ('''  create_host_thread(&t, &attr, host_thread_main, s);
+  pthread_attr_destroy(&attr);
+}''',
+     '''  int error=create_host_thread(&t, &attr, host_thread_main, s);
+  pthread_attr_destroy(&attr);
+  if(error){delete s;return error;}
+  while(!ready->load(std::memory_order_acquire)) futex(ready.get(),FUTEX_WAIT_PRIVATE,0);
+  return 0;
+}'''),
+    ('''  spawn(r, port);
+  ILOG(kTrap, "  bsdthread_create:''',
+     '''  int error=spawn(r, port);
+  if(error){
+    *reinterpret_cast<uint32_t*>(r.x18 + g_reg.mach_thread_self_offset)=0;
+    ipc::kobject_destroy(port);
+    ipc::port_deallocate(port);
+    return trap::Sys::fail(darwin::err(error));
+  }
+  ILOG(kTrap, "  bsdthread_create:'''),
+])
+edit("kernel/signals.h",[
+    ('int thread_get_state_port(uint32_t port, uint32_t flavor, uint32_t* out, uint32_t* count);',
+     'int thread_get_state_port(uint32_t port, uint32_t flavor, uint32_t* out, uint32_t* count);\nint thread_info_port(uint32_t port,uint32_t flavor,uint32_t* out,uint32_t* count);'),
+])
+edit("kernel/signals.cpp",[
+    ('#include "trap.h"', '#include "trap.h"\n#include "threads.h"\n#include "thread_accounting.h"'),
+    ('''int thread_get_state_port(uint32_t port, uint32_t flavor, uint32_t* out, uint32_t* count) {''',
+     '''int thread_info_port(uint32_t port,uint32_t flavor,uint32_t* out,uint32_t* count){
+  int tid=0,suspends=0;uint64_t tsd=0;
+  {
+    RetiredHold hold;
+    ThreadHost* th=live_find(port);
+    if(!th)return 4;
+    tid=th->host_tid;
+    tsd=__atomic_load_n(&th->tsd,__ATOMIC_ACQUIRE);
+    suspends=load(&th->suspend_count);
+  }
+  if(flavor==4){ // THREAD_IDENTIFIER_INFO: same host TID as thread_selfid.
+    if(*count<6)return 4;
+    uint64_t result[3]={static_cast<uint64_t>(tid),tsd,
+        tsd?tsd+threads::g_reg.dispatch_queue_offset:0};
+    memcpy(out,result,sizeof result);*count=6;return 0;
+  }
+  if(flavor==3){
+    if(*count<10)return 4;
+    thread_accounting::Basic data{};
+    if(!thread_accounting::read_basic(tid,suspends,data))return 5;
+    memcpy(out,&data,sizeof data);*count=10;return 0;
+  }
+  if(flavor==10){
+    if(*count<5)return 4;
+    thread_accounting::Timeshare data{};
+    int error=thread_accounting::read_timeshare(tid,data);
+    if(error)return error;
+    memcpy(out,&data,sizeof data);*count=5;return 0;
+  }
+  ILOG(kMissing,"thread_info unsupported flavor %u count %u",flavor,*count);
+  return 4;
+}
+
+int thread_get_state_port(uint32_t port, uint32_t flavor, uint32_t* out, uint32_t* count) {'''),
+])
+edit("kernel/mig.cpp",[
+    ('''    case gen::MIG_thread_get_state_to_user: {''',
+     '''    case gen::MIG_thread_info: {
+      if(kind!=Kobj::kThread){n=r.simple(KERN_INVALID_ARGUMENT);return 0;}
+      uint32_t flavor=arg<uint32_t>(rq,0),count=arg<uint32_t>(rq,4);
+      uint32_t reply[11]={};
+      int kr=thread_info_port(rq.remote,flavor,reply+1,&count);
+      ILOG(kTrap,"thread_info flavor %u count %u result %d",flavor,count,kr);
+      reply[0]=count;
+      n=kr?r.simple(kr):r.simple(KERN_SUCCESS,reply,4*(1+count));
+      return 0;
+    }
+    case gen::MIG_thread_get_state_to_user: {'''),
+])
+
+
+# Return the actual Darwin NECP interface ABI, consistent with getifaddrs.
+shutil.copyfile(here/"necp_interface.h",src/"kernel/necp_interface.h")
+edit("kernel/bsd_if.cpp",[
+    ('#include "network_v6.h"', '#include "network_v6.h"\n#include "necp_interface.h"'),
+    ('''Sys net_mib(const int* name, unsigned n, uint64_t oldp, uint64_t oldlenp) {''',
+     '''bool net_necp_interface_details(uint32_t index,bool v4,bool v6,necp_interface::Details& out){
+  if(index!=1&&index!=4)return false;
+  const auto info=index==1?NetIfInfo{htonl(0x7f000001),htonl(0xff000000),0}:net_if_info();
+  // Loopback has local routes, not an external default route.
+  out=necp_interface::build(index,info.addr,info.mask,index==4&&v4,index==4&&v6);
+  return true;
+}
+
+Sys net_mib(const int* name, unsigned n, uint64_t oldp, uint64_t oldlenp) {'''),
+    ('return answer(lo ? 1u : 3u);  // SIOCGIFFUNCTIONALTYPE',
+     'return answer(lo ? 1u : 2u);  // SIOCGIFFUNCTIONALTYPE'),
+])
+edit("kernel/bsd_net.cpp",[
+    ('#include "necp_state.h"', '#include "necp_state.h"\n#include "necp_interface.h"'),
+    ('''    struct Interface {
+      char name[16];
+      uint32_t index, generation, type, delegate, flags, mtu;
+    };
+    if (a[3] != 4 || size < sizeof(Interface)) return Sys::fail(d::EINVAL_);
+    uint32_t req_index = 0;
+    memcpy(&req_index, id, sizeof req_index);
+    Interface iface{};
+    if (req_index == kInterfaceIndex) iface = {"en0", kInterfaceIndex, 1, 3, 0, network_policy::interface_flags(ipv4_route(), ipv6_route()), 1500};
+    else if (req_index == 1) iface = {"lo0", 1, 1, 1, 0, network_policy::interface_flags(true, true), 16384};
+    else return Sys::fail(d::ENOENT_);
+    memset(buf, 0, size);
+    memcpy(buf, &iface, sizeof iface);''',
+     '''    if (a[3] != 4 || size < sizeof(necp_interface::Details)) return Sys::fail(d::EINVAL_);
+    uint32_t req_index=0;memcpy(&req_index,id,4);
+    necp_interface::Details iface{};
+    if(!net_necp_interface_details(req_index,req_index==4&&ipv4_route(),req_index==4&&ipv6_route(),iface))
+      return Sys::fail(d::ENOENT_);
+    memcpy(buf,&iface,sizeof iface);'''),
+    ('void net_necp_socket_changed(int fd) { g_necp.socket_changed(fd); }',
+     'void net_necp_socket_changed(int fd) { g_necp.socket_changed(fd); }\nvoid net_necp_tick() { g_necp.tick(); }'),
+])
+# Reuse the existing once-per-second kevent watchdog; no new polling
+# thread, no persistent fd, and no work in processes without NECP clients.
+edit("kernel/kevent.cpp",[
+    ('namespace idroid::trap { void net_necp_socket_changed(int); }',
+     'namespace idroid::trap { void net_necp_socket_changed(int); void net_necp_tick(); }'),
+    ('''      if (now >= watchdog_at) {
+        wl_watchdog();''',
+     '''      if (now >= watchdog_at) {
+        trap::net_necp_tick();
+        wl_watchdog();'''),
+])
+
+
+
+# Darwin reserves large private anonymous ranges lazily. Linux heuristic
+# overcommit otherwise rejects WebKit's actual 32 GiB Gigacage mmap with ENOMEM.
+# Do not change small allocations, shared mappings, fixed mappings or JIT code.
+edit("kernel/bsd.cpp",[
+    ('''  if (flags & d::MAP_NORESERVE_) lflags |= MAP_NORESERVE;''',
+     '''  if ((flags & d::MAP_NORESERVE_) ||
+      (anon && !shared && !(flags & d::MAP_FIXED_) && !(prot & PROT_EXEC) && len >= (1ull << 30)))
+    lflags |= MAP_NORESERVE;'''),
+])
+
+
+# XNU distinguishes a peer FIN (NOTE_READCLOSED) from a full disconnect.
+# Sending NOTE_DISCONNECTED on EPOLLRDHUP aborts CFNetwork HTTP/1 responses
+# with -1005 even while response bytes are queued. Keep genuine terminal
+# notifications, never consume SO_ERROR, and avoid rearming an observed FIN.
+shutil.copyfile(here/"socket_notes.h",src/"kernel/socket_notes.h")
+edit("kernel/kevent.cpp",[
+    ('#include "tcp_readiness.h"', '#include "tcp_readiness.h"\n#include "socket_notes.h"'),
+    ('  bool sock_connected;  // EVFILT_SOCK: connect completed, now watching for disconnect',
+     '  bool sock_connected;  // EVFILT_SOCK: connect completed\n  uint32_t sock_reported;  // observed transitions, not repeated FIN wakeups'),
+    ('''    if (!k.sock_connected) return EPOLLOUT;
+    return (k.kev.fflags & 0x1000) ? EPOLLRDHUP : 0;''',
+     '''    return socket_notes::interest(k.sock_connected,k.kev.fflags,k.sock_reported);'''),
+    ('''          if (!k.sock_connected) {
+            bool failed = (events & (EPOLLERR | EPOLLHUP)) != 0;
+            k.fired = failed ? 0x1000 : 0x800;  // disconnected / connected
+            if (!failed) k.sock_connected = true;
+            if (!(k.kev.fflags & k.fired)) {
+              if (!failed && (k.kev.fflags & 0x1000)) k.in_epoll = true;
+              continue;
+            }
+          } else {
+            k.fired = 0x1000;  // disconnected
+            if (!(k.kev.fflags & k.fired)) continue;
+          }''',
+     '''          const uint32_t observed=socket_notes::transition(k.sock_connected,events);
+          k.fired=observed & k.kev.fflags & ~k.sock_reported;
+          k.sock_reported |= k.fired | (observed & socket_notes::disconnected);
+          if (!k.fired) {
+            // Do not spin on an unclassified persistent host EPOLLERR.
+            if (!(events & EPOLLERR) && epoll_events(k)) k.in_epoll=true;
+            continue;
+          }'''),
+])
+
+
+# Real regular-file AIO. Full boot produced 318902145 unsupported aio_write
+# calls. Perform the actual file operation on a bounded lazy worker and
+# publish its real result to the guest's registered completion queue.
+shutil.copyfile(here/"aio_queue.h",src/"kernel/aio_queue.h")
+
+edit("kernel/kevent.h",[
+    ('trap::Sys kqueue_create();', '''trap::Sys kqueue_create();
+uint64_t aio_reserve(int fd,uint64_t key,uint64_t udata);
+void aio_complete(uint64_t token,int error,int64_t result);
+bool aio_pending(uint64_t token);
+void aio_discard(uint64_t token);'''),
+])
+edit("kernel/kevent.cpp",[
+    ('#include <atomic>', '#include <atomic>\n#include <cerrno>'),
+    ('EVFILT_READ = -1, EVFILT_WRITE = -2, EVFILT_VNODE', 'EVFILT_READ = -1, EVFILT_WRITE = -2, EVFILT_AIO = -3, EVFILT_VNODE'),
+    ('  uint32_t sock_reported;  // observed transitions, not repeated FIN wakeups',
+     '  uint32_t sock_reported;  // observed transitions, not repeated FIN wakeups\n  uint64_t aio_token;'),
+    ('int apply(int kq, const Kev& c) {', '''int apply(int kq, const Kev& c) {
+  // AIO knotes are created by aio_read/write, not user EV_ADD.
+  if(c.filter==EVFILT_AIO && (c.flags&EV_ADD))return d::EINVAL_;'''),
+    ('''    case EVFILT_TIMER:
+      out->data = k.fired;''', '''    case EVFILT_AIO:
+      // Darwin EVFILT_AIO returns error and ssize_t result in ext[0:2].
+      // The one-shot event owns its completion until it is collected.
+      k.active=false;
+      break;
+    case EVFILT_TIMER:
+      out->data = k.fired;'''),
+    ('''void socket_connecting(int fd) {''', '''static uint64_t aio_generation=0;
+static int aio_slot(uint64_t token){
+  unsigned low=static_cast<unsigned>(token&0xffff);
+  if(!low||low>kMaxKnotes)return -1;
+  int i=static_cast<int>(low-1);const auto& k=g_knotes[i];
+  return k.used&&!k.dying&&k.kev.filter==EVFILT_AIO&&k.aio_token==token ? i:-1;
+}
+
+uint64_t aio_reserve(int fd,uint64_t key,uint64_t udata){
+  KevHold h;
+  int q=kq_from_fd(fd);
+  if(q<0){errno=EBADF;return 0;}
+  if(find(q,key,EVFILT_AIO,0,false)>=0){errno=EAGAIN;return 0;}
+  int i=free_knote();
+  if(i<0){errno=EAGAIN;return 0;}
+  auto& k=g_knotes[i];k={};
+  attach_knote(i,q);k.enabled=true;
+  k.kev.ident=key;k.kev.filter=EVFILT_AIO;
+  k.kev.flags=EV_ADD|EV_ENABLE|EV_CLEAR|EV_ONESHOT;
+  k.kev.udata=udata;
+  k.aio_token=(++aio_generation<<16)|static_cast<unsigned>(i+1);
+  return k.aio_token;
+}
+
+void aio_complete(uint64_t token,int error,int64_t result){
+  KevHold h;int i=aio_slot(token);if(i<0)return;
+  auto& k=g_knotes[i];
+  k.kev.fflags=1;
+  k.kev.ext[0]=error?d::err(error):0;
+  k.kev.ext[1]=static_cast<uint64_t>(result);
+  activate(i);
+}
+bool aio_pending(uint64_t token){KevHold h;return aio_slot(token)>=0;}
+void aio_discard(uint64_t token){KevHold h;int i=aio_slot(token);if(i>=0)drop(i);}
+
+void socket_connecting(int fd) {'''),
+    ('''  if (queue >= 0) g_kqs[queue].fd = -2;''',
+     '''  if (queue >= 0) {
+    for(int i=0;i<g_knote_end;++i)
+      if(g_knotes[i].used&&g_knotes[i].kq==queue&&g_knotes[i].kev.filter==EVFILT_AIO)drop(i);
+    g_kqs[queue].fd=-2;
+  }'''),
+])
+edit("kernel/bsd.cpp",[
+    ('#include "bsd_fd.h"', '#include "bsd_fd.h"\n#include "aio_queue.h"'),
+    ('''Sys host(long r) { return r < 0 ? Sys::fail(d::err(errno)) : Sys::ok(static_cast<uint64_t>(r)); }''',
+     '''Sys host(long r) { return r < 0 ? Sys::fail(d::err(errno)) : Sys::ok(static_cast<uint64_t>(r)); }
+
+guest_aio::Queue g_guest_aio({kevent::aio_reserve,kevent::aio_complete,kevent::aio_pending,kevent::aio_discard});
+bool aio_copyin(uint64_t addr,void* out,size_t size){
+  if(!vm::range_in_guest(addr,size))return false;
+  iovec local{out,size},remote{reinterpret_cast<void*>(addr),size};
+  return process_vm_readv(getpid(),&local,1,&remote,1,0)==static_cast<ssize_t>(size);
+}
+Sys aio_status(int error){return error?Sys::fail(d::err(error)):Sys::ok();}
+Sys aio_call(int n,const uint64_t* a){
+  using guest_aio::Op;
+  switch(n){
+    case B_aio_error: {
+      int status=0;int e=g_guest_aio.error(a[0],status);
+      return e?Sys::fail(d::err(e)):Sys::ok(status?d::err(status):0);
+    }
+    case B_aio_return:{
+      int64_t result=0;int e=g_guest_aio.take(a[0],result);
+      return e?Sys::fail(d::err(e)):Sys::ok(static_cast<uint64_t>(result));
+    }
+    case B_aio_cancel:{
+      int fd=static_cast<int>(a[0]);
+      if(fd==kLogFd||g_guest_aio.internal(fd)||fcntl(fd,F_GETFD)<0)return Sys::fail(d::EBADF_);
+      int result=0;int e=g_guest_aio.cancel(fd,a[1],result);
+      return e?Sys::fail(d::err(e)):Sys::ok(result);
+    }
+    case B_aio_suspend: case B_aio_suspend_nocancel:{
+      int count=static_cast<int>(a[1]);uint64_t keys[128];
+      if(count<1||count>128)return Sys::fail(d::EINVAL_);
+      if(!aio_copyin(a[0],keys,count*sizeof(uint64_t)))return Sys::fail(d::EFAULT_);
+      timespec ts{},*timeout=nullptr;
+      if(a[2]){
+        int64_t fields[2];
+        if(!aio_copyin(a[2],fields,sizeof fields))return Sys::fail(d::EFAULT_);
+        ts.tv_sec=fields[0];ts.tv_nsec=fields[1];timeout=&ts;
+      }
+      return aio_status(g_guest_aio.suspend(keys,count,timeout));
+    }
+    case B_aio_read: case B_aio_write: case B_aio_fsync:{
+      uint64_t key=n==B_aio_fsync?a[1]:a[0];guest_aio::Control c{};
+      if(!aio_copyin(key,&c,sizeof c))return Sys::fail(d::EFAULT_);
+      if(c.fd==kLogFd||g_guest_aio.internal(c.fd))return Sys::fail(d::EBADF_);
+      Op op=n==B_aio_read?Op::read:n==B_aio_write?Op::write:Op::sync;
+      if(n==B_aio_fsync){
+        if(a[0]==0x400000)op=Op::datasync;
+        else if(a[0]!=0x80)return Sys::fail(d::EINVAL_);
+      }
+      if(op!=Op::read&&torch::is_inherited_writable(c.fd))return Sys::fail(d::EPERM_);
+      if((op==Op::read||op==Op::write)&&c.bytes){
+        if(!vm::range_in_guest(c.buffer,c.bytes))return Sys::fail(d::EFAULT_);
+        if(op==Op::read)memobj::prepare_write(c.buffer,c.bytes);
+      }
+      return aio_status(g_guest_aio.submit(key,c,op));
+    }
+  }
+  return Sys::fail(d::ENOSYS_);
+}'''),
+    ('''void reset_sync_after_fork() {''',
+     '''void aio_before_fork(){g_guest_aio.before_fork();}
+void aio_after_fork(bool child){g_guest_aio.after_fork(child);}
+void aio_shutdown(){g_guest_aio.shutdown();}
+
+void reset_sync_after_fork() {'''),
+    ('''    case B_exit: do_exit(static_cast<int>(a[0]));''',
+     '''    case B_aio_read: case B_aio_write: case B_aio_fsync:
+    case B_aio_error: case B_aio_return: case B_aio_cancel:
+    case B_aio_suspend: case B_aio_suspend_nocancel:
+      return aio_call(n,a);
+    case B_exit: do_exit(static_cast<int>(a[0]));'''),
+    ('''    case B_close: case B_close_nocancel: {
+      int fd = static_cast<int>(a[0]);
+      if (fd == kLogFd) return Sys::fail(d::EBADF_);
+      if (fd >= 0) {''',
+     '''    case B_close: case B_close_nocancel: {
+      int fd = static_cast<int>(a[0]);
+      if (fd == kLogFd || g_guest_aio.internal(fd)) return Sys::fail(d::EBADF_);
+      if (fd >= 0) {
+        g_guest_aio.close_file(fd);'''),
+    ('''      if (to == kLogFd) return Sys::fail(d::EBADF_);
+      if (from != to && to >= 0 && fcntl(from, F_GETFD) >= 0) {''',
+     '''      if (to == kLogFd || g_guest_aio.internal(to) || g_guest_aio.internal(from)) return Sys::fail(d::EBADF_);
+      if (from != to && to >= 0 && fcntl(from, F_GETFD) >= 0) {
+        g_guest_aio.close_file(to);'''),
+    ('''      if (to == kLogFd) return Sys::fail(d::EBADF_);
+      if (to >= 0 && fcntl(from, F_GETFD) >= 0) {''',
+     '''      if (to == kLogFd || g_guest_aio.internal(to) || g_guest_aio.internal(from)) return Sys::fail(d::EBADF_);
+      if (to >= 0 && fcntl(from, F_GETFD) >= 0) {
+        g_guest_aio.close_file(to);'''),
+])
+edit("kernel/proc.cpp",[
+    ('namespace idroid::trap { void net_necp_before_fork(); void net_necp_after_fork(bool); }',
+     'namespace idroid::trap { void net_necp_before_fork(); void net_necp_after_fork(bool); void aio_before_fork(); void aio_after_fork(bool); void aio_shutdown(); }'),
+    ('  trap::net_necp_before_fork();', '  trap::aio_before_fork();\n  trap::net_necp_before_fork();'),
+    ('  trap::net_necp_after_fork(child == 0);', '  trap::net_necp_after_fork(child == 0);\n  trap::aio_after_fork(child == 0);'),
+    ('''  // Child (or exec in place).
+  if (!setexec) {''', '''  // Child (or exec in place).
+  if(setexec)trap::aio_shutdown();
+  if (!setexec) {'''),
+    ('''  threads::kill_others();
+  threads::reset_after_fork();''', '''  trap::aio_shutdown();
+  threads::kill_others();
+  threads::reset_after_fork();'''),
+])

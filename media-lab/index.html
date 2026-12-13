@@ -1,0 +1,20 @@
+<!doctype html><meta charset="utf-8"><h1>WebKit test</h1><video id="v" muted playsinline width="320" height="180"></video><script>
+const send=(test,ok,details)=>{window.webkit.messageHandlers.probe.postMessage({test,ok:!!ok,details:String(details||'')});return !!ok};
+const delay=ms=>new Promise(r=>setTimeout(r,ms));
+async function playback(name,url){
+ const v=document.getElementById('v');v.pause();v.removeAttribute('src');v.load();v.src=url;v.muted=true;
+ await Promise.race([v.play(),delay(20000).then(()=>{throw Error('play timeout')})]);
+ const start=performance.now(),canvas=document.createElement('canvas');canvas.width=32;canvas.height=18;
+ let hashes=new Set(),max=0;const ctx=canvas.getContext('2d',{willReadFrequently:true});
+ while(performance.now()-start<18000){if(v.error)throw Error(v.error.message);max=Math.max(max,v.currentTime);
+ if(v.readyState>=2&&v.videoWidth>0){ctx.drawImage(v,0,0,32,18);let h=2166136261;for(const b of ctx.getImageData(0,0,32,18).data)h=Math.imul(h^b,16777619);hashes.add(h>>>0);}
+ if(max>=2&&hashes.size>=3)break;await delay(200);}
+ v.pause();return send(name,max>=2&&hashes.size>=3&&v.videoWidth===320&&v.videoHeight===180,JSON.stringify({seconds:max,frames:hashes.size,width:v.videoWidth,height:v.videoHeight}));
+}
+(async()=>{let ok=true;
+ try{const c=document.createElement('div');c.textContent='dom';document.body.appendChild(c);ok=send('dom-js',c.textContent==='dom'&&JSON.parse('{"a":42}').a===42&&Array.from({length:1000},(_,i)=>i).reduce((a,b)=>a+b,0)===499500)&&ok;
+ const r=await Promise.race([fetch('/payload.json',{cache:'no-store'}),delay(10000).then(()=>{throw Error('fetch timeout')})]);ok=send('fetch',r.ok&&(await r.json()).value===42)&&ok;}catch(e){ok=send('web-error',false,e)&&ok;}
+ for(const [name,url] of [['mp4','/clip.mp4'],['hls','/clip.m3u8']])try{ok=(await playback(name,url))&&ok}catch(e){ok=send(name,false,e)&&ok}
+ send('finished',ok);
+})();
+</script>
