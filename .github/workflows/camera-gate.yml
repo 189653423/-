@@ -72,6 +72,8 @@ jobs:
           javac --release 8 -Xlint:-options -d "$out/classes" app/src/dev/idroid/panel/ArCalibration.java app/src/dev/idroid/panel/PanelOutput.java tests/host/ArCalibrationTest.java tests/host/PanelTimedOutputTest.java
           java -cp "$out/classes" dev.idroid.panel.ArCalibrationTest
           java -cp "$out/classes" dev.idroid.panel.PanelTimedOutputTest
+          javac --release 8 -Xlint:-options -d "$out/classes" app/src/dev/idroid/panel/CameraFramePair.java tests/host/CameraFramePairTest.java
+          java -cp "$out/classes" dev.idroid.panel.CameraFramePairTest
           bash scripts/test-stability-host.sh
   icon-metadata:
     strategy:

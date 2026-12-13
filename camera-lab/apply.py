@@ -284,3 +284,31 @@ for name,dest in [("ArCalibration.java","app/src/dev/idroid/panel"),("ArCalibrat
 p=src/"guest/camera/arprobe.m"
 if p.exists(): raise RuntimeError(f"refuse overwrite {p}")
 shutil.copyfile(here/p.name,p)
+
+
+# Pair the actual preview image with its Camera2 capture result, never use
+# a result from another frame or camera. Diagnostic sampling is throttled
+# and never waits for a result before sending a frame.
+edit("app/src/dev/idroid/panel/CameraLink.java",[
+    ('        final CameraPreviewCredit credit;',
+     '        final CameraPreviewCredit credit;\n        final CameraFrameDiagnostics diagnostics = new CameraFrameDiagnostics();'),
+    ('                    configured.setRepeatingRequest(preview, null, handler);',
+     '''                    configured.setRepeatingRequest(preview, new CameraCaptureSession.CaptureCallback() {
+                        @Override public void onCaptureCompleted(CameraCaptureSession s, CaptureRequest r,
+                                                                 TotalCaptureResult result) {
+                            if (current == client && session == s && !closed)
+                                client.diagnostics.result(result);
+                        }
+                    }, handler);'''),
+    ('                    lastTimestamp = raw;\n                    header.putLong(1, pts);',
+     '''                    lastTimestamp = raw;
+                    if (tag == 0 && !previewShot)
+                        client.diagnostics.frame(raw, width, height, rotation, realtime);
+                    header.putLong(1, pts);'''),
+])
+for name,dest in [("CameraFramePair.java","app/src/dev/idroid/panel"),
+                  ("CameraFrameDiagnostics.java","app/src/dev/idroid/panel"),
+                  ("CameraFramePairTest.java","tests/host")]:
+    p=src/dest/name
+    if p.exists(): raise RuntimeError(f"refuse overwrite {p}")
+    shutil.copyfile(here/name,p)
