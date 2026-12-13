@@ -72,6 +72,14 @@ jobs:
           path: ${{ runner.temp }}/idroid-src/build/guest
       - name: Set local runtime path
         run: echo "IDROID_LOCAL_DIR=$RUNNER_TEMP/idroid-local" >> "$GITHUB_ENV"
+      - name: Reclaim unused SDK space on disposable ARM64 runner
+        run: |
+          df -h /
+          for dir in /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/share/boost /usr/local/share/powershell /opt/hostedtoolcache/CodeQL; do
+            if [ -d "$dir" ]; then sudo du -sh "$dir"; sudo rm -rf -- "$dir"; fi
+          done
+          if command -v docker >/dev/null; then sudo docker image prune -af || true; fi
+          df -h /
       - name: Prepare real firmware as upstream CI does
         run: |
           set -euxo pipefail
