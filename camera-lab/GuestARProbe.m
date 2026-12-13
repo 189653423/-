@@ -4,6 +4,7 @@
 #import <AVFoundation/AVFoundation.h>
 #import <CoreVideo/CoreVideo.h>
 #include <math.h>
+#include <stdio.h>
 
 @interface ARProbeController : UIViewController <ARSessionDelegate>
 @property(nonatomic,strong) ARSCNView *preview;
@@ -11,6 +12,9 @@
 @property(nonatomic,strong) NSMutableArray *events;
 @property(nonatomic,strong) UIButton *start;
 @property(nonatomic,strong) UIButton *orientation;
+@property(nonatomic,strong) UIButton *basicWorld;
+@property(nonatomic,strong) ARSession *diagnosticSession;
+@property(nonatomic) BOOL detectPlanes;
 @property(nonatomic,strong) UIButton *stop;
 @property(nonatomic) BOOL running, world, failed, interrupted;
 @property(nonatomic) NSUInteger frames, tracked, bad, stale, planes, maxFeatures;
@@ -25,10 +29,11 @@
 - (void)viewDidLoad {
     [super viewDidLoad];
     self.view.backgroundColor=UIColor.systemBackgroundColor;
-    self.preview=[ARSCNView new];
-    self.preview.translatesAutoresizingMaskIntoConstraints=NO;
-    self.preview.session.delegate=self;
-    self.preview.session.delegateQueue=dispatch_get_main_queue();
+    // No ARSCNView is constructed in this diagnostic.
+    // Headless ARSession: isolate ARKit from the SceneKit rendering path.
+    self.diagnosticSession=[ARSession new];
+    self.diagnosticSession.delegate=self;
+    self.diagnosticSession.delegateQueue=dispatch_get_main_queue();
     self.status=[UITextView new];
     self.status.editable=NO;
     self.status.font=[UIFont monospacedSystemFontOfSize:12 weight:UIFontWeightRegular];
@@ -42,7 +47,10 @@
     self.stop=[UIButton buttonWithType:UIButtonTypeSystem];
     [self.stop setTitle:@"Stop and share report" forState:UIControlStateNormal];
     [self.stop addTarget:self action:@selector(stopRun) forControlEvents:UIControlEventTouchUpInside];
-    UIStackView *stack=[[UIStackView alloc] initWithArrangedSubviews:@[self.preview,self.start,self.orientation,self.stop,self.status]];
+    self.basicWorld=[UIButton buttonWithType:UIButtonTypeSystem];
+    [self.basicWorld setTitle:@"6DoF without plane detection" forState:UIControlStateNormal];
+    [self.basicWorld addTarget:self action:@selector(startBasicWorld) forControlEvents:UIControlEventTouchUpInside];
+    UIStackView *stack=[[UIStackView alloc] initWithArrangedSubviews:@[self.start,self.basicWorld,self.orientation,self.stop,self.status]];
     stack.axis=UILayoutConstraintAxisVertical;
     stack.spacing=6;
     stack.translatesAutoresizingMaskIntoConstraints=NO;
@@ -52,24 +60,26 @@
         [stack.topAnchor constraintEqualToAnchor:safe.topAnchor],
         [stack.bottomAnchor constraintEqualToAnchor:safe.bottomAnchor],
         [stack.leadingAnchor constraintEqualToAnchor:safe.leadingAnchor constant:8],
-        [stack.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor constant:-8],
-        [self.preview.heightAnchor constraintEqualToAnchor:safe.heightAnchor multiplier:0.44]
+        [stack.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor constant:-8]
     ]];
     self.events=[NSMutableArray new];
 }
 - (void)addEvent:(NSDictionary *)event {
     if(self.events.count<3000)[self.events addObject:event];
+    NSData *line=[NSJSONSerialization dataWithJSONObject:event options:0 error:nil];
+    if(line){fprintf(stderr,"IDROID_AR_PROBE %s\n",[[[NSString alloc] initWithData:line encoding:NSUTF8StringEncoding] UTF8String]);fflush(stderr);}
 }
-- (void)startWorld { [self requestRun:YES]; }
-- (void)startOrientation { [self requestRun:NO]; }
+- (void)startWorld { if(!self.running){self.detectPlanes=YES;[self requestRun:YES];} }
+- (void)startBasicWorld { if(!self.running){self.detectPlanes=NO;[self requestRun:YES];} }
+- (void)startOrientation { if(!self.running){self.detectPlanes=NO;[self requestRun:NO];} }
 - (void)requestRun:(BOOL)world {
     if(self.running)return;
-    self.start.enabled=NO;self.orientation.enabled=NO;
+    self.start.enabled=NO;self.orientation.enabled=NO;self.basicWorld.enabled=NO;
     [AVCaptureDevice requestAccessForMediaType:AVMediaTypeVideo completionHandler:^(BOOL granted){
         dispatch_async(dispatch_get_main_queue(), ^{
             if(!granted){
                 self.status.text=@"Camera permission denied.";
-                self.start.enabled=YES;self.orientation.enabled=YES;
+                self.start.enabled=YES;self.orientation.enabled=YES;self.basicWorld.enabled=YES;
                 return;
             }
             [self beginRun:world];
@@ -85,21 +95,22 @@
     NSArray<ARVideoFormat *> *formats=world?[ARWorldTrackingConfiguration supportedVideoFormats]:[AROrientationTrackingConfiguration supportedVideoFormats];
     NSMutableArray *video=[NSMutableArray new];
     for(ARVideoFormat *f in formats)[video addObject:@{@"w":@(f.imageResolution.width),@"h":@(f.imageResolution.height),@"fps":@(f.framesPerSecond)}];
-    [self addEvent:@{@"event":@"capabilities",@"world":@(world),@"supported":@(supported),@"formats":video}];
+    [self addEvent:@{@"event":@"capabilities",@"world":@(world),@"planeDetection":@(self.detectPlanes),@"supported":@(supported),@"formats":video}];
     if(!supported){
         self.status.text=@"Requested AR configuration is unsupported. Stop and share to export.";
-        self.start.enabled=YES;self.orientation.enabled=YES;
+        self.start.enabled=YES;self.orientation.enabled=YES;self.basicWorld.enabled=YES;
         return;
     }
     ARConfiguration *cfg;
     if(world){
         ARWorldTrackingConfiguration *w=[ARWorldTrackingConfiguration new];
-        w.planeDetection=ARPlaneDetectionHorizontal|ARPlaneDetectionVertical;
+        w.planeDetection=self.detectPlanes?(ARPlaneDetectionHorizontal|ARPlaneDetectionVertical):ARPlaneDetectionNone;
         cfg=w;
     }else cfg=[AROrientationTrackingConfiguration new];
     self.running=YES;
     self.status.text=@"Running. Move slowly sideways, rotate, then point at a flat surface.";
-    [self.preview.session runWithConfiguration:cfg options:ARSessionRunOptionResetTracking|ARSessionRunOptionRemoveExistingAnchors];
+    [self addEvent:@{@"event":@"start",@"world":@(world),@"planes":@(self.detectPlanes)}];
+    [self.diagnosticSession runWithConfiguration:cfg options:ARSessionRunOptionResetTracking|ARSessionRunOptionRemoveExistingAnchors];
     NSUInteger generation=self.generation;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW,30*NSEC_PER_SEC),dispatch_get_main_queue(),^{
         if(self.running&&self.generation==generation)[self finishRun];
@@ -161,8 +172,8 @@
     [self addEvent:@{@"event":@"interrupted"}];
 }
 - (void)finishRun {
-    if(self.running){self.running=NO;[self.preview.session pause];}
-    self.start.enabled=YES;self.orientation.enabled=YES;
+    if(self.running){self.running=NO;[self.diagnosticSession pause];}
+    self.start.enabled=YES;self.orientation.enabled=YES;self.basicWorld.enabled=YES;
     [self addEvent:@{@"event":@"summary",@"world":@(self.world),@"frames":@(self.frames),
         @"normal":@(self.tracked),@"invalid":@(self.bad),@"stale":@(self.stale),
         @"planes":@(self.planes),@"features":@(self.maxFeatures),@"reportedDisplacementM":@(self.displacement),

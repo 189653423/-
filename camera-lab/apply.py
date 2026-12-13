@@ -450,3 +450,24 @@ for name,dest in [("camera_nominal.go","tools/fwprep"),("camera_nominal_test.go"
     p=src/dest/name
     if p.exists(): raise RuntimeError(f"refuse overwrite {p}")
     shutil.copyfile(here/name,p)
+
+
+# Reproduce the two uncompressed surface shapes actually refused by the
+# camera process. A final row need not include its padding in AllocSize.
+# Reserve the full stride internally, preserve the caller's row pitch.
+edit("kernel/iosurface.cpp",[
+    ('#include "iosurface.h"', '#include "iosurface.h"\n#include "camera_linear_layout.h"'),
+    ('''    if (!layout_rows(p.width, p.height, p.element_width, p.element_height, p.bytes_per_element,
+                     p.bytes_per_row, p.alloc_size)) return false;''',
+     '''    if (p.element_width == 1 && p.element_height == 1 && p.alloc_size &&
+        ((p.pixel_format == 0x52474241 && p.bytes_per_element == 4) ||
+         (p.pixel_format == 0x41303038 && p.bytes_per_element == 1))) {
+      if (!camera_linear_layout(p.width, p.height, p.bytes_per_element,
+                                p.bytes_per_row, p.alloc_size)) return false;
+    } else if (!layout_rows(p.width, p.height, p.element_width, p.element_height, p.bytes_per_element,
+                            p.bytes_per_row, p.alloc_size)) return false;'''),
+])
+for name,dest in [("camera_linear_layout.h","kernel"),("camera_linear_layout_test.cpp","tests/host")]:
+    p=src/dest/name
+    if p.exists(): raise RuntimeError(f"refuse overwrite {p}")
+    shutil.copyfile(here/name,p)
