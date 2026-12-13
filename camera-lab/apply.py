@@ -179,3 +179,108 @@ for name,dest in [("CameraPreviewCredit.java","app/src/dev/idroid/panel"),("Came
     p=src/dest/name
     if p.exists(): raise RuntimeError(f"refuse overwrite {p}")
     shutil.copyfile(here/name,p)
+
+
+# Timestamp and associated touch/sensor bytes become visible to the socket
+# writer in one monitor acquisition, not two. Preserve packet counts, order,
+# sensor backpressure, wire format and every DOWN/MOVE/UP/CANCEL.
+edit("app/src/dev/idroid/panel/PanelOutput.java",[
+    ('''    synchronized void offer(T from, byte[] packet) {
+        if (from == null || from != owner) return;
+        queue.addLast(packet);
+        notifyAll();
+    }''',
+     '''    synchronized void offer(T from, byte[] packet) {
+        offerTimed(from, null, packet);
+    }
+    synchronized void offerTimed(T from, byte[] time, byte[] packet) {
+        if (from == null || from != owner) return;
+        if (time != null) queue.addLast(time);
+        queue.addLast(packet);
+        notifyAll();
+    }'''),
+])
+edit("app/src/dev/idroid/panel/PanelLink.java",[
+    ('''        if (nanos != touchTime) {
+            touchTime = nanos;
+            send(packet(TIME).putLong(nanos).putLong(0));
+        }
+        send(packet(TOUCH).putInt(finger).putInt(phase).putFloat(x).putFloat(y));''',
+     '''        sendTimed(nanos, packet(TOUCH).putInt(finger).putInt(phase).putFloat(x).putFloat(y));'''),
+    ('''        time(nanos);
+        send(packet(SENSOR).putInt(sensor).putFloat(x).putFloat(y).putFloat(z));''',
+     '''        sendTimed(nanos, packet(SENSOR).putInt(sensor).putFloat(x).putFloat(y).putFloat(z));'''),
+    ("        time(nanos);\n        ByteBuffer b = ByteBuffer.allocate(48)", "        ByteBuffer b = ByteBuffer.allocate(48)"),
+    ('''        send(b.putInt(0));
+    }
+
+    private void time(long nanos) {
+        if (nanos != touchTime) {
+            touchTime = nanos;
+            send(packet(TIME).putLong(nanos).putLong(0));
+        }
+    }''',
+     '''        sendTimed(nanos, b.putInt(0));
+    }
+
+    private void sendTimed(long nanos, ByteBuffer event) {
+        byte[] time = null;
+        if (nanos != touchTime) {
+            touchTime = nanos;
+            time = packet(TIME).putLong(nanos).putLong(0).array();
+        }
+        outgoing.offerTimed(socket, time, event.array());
+    }'''),
+])
+# Record physical calibration for diagnostics, not ARKit's processed buffer
+# matrix: cropping, distortion correction, lens switches, and rotation need
+# actual capture metadata before computing a valid matrix.
+edit("app/src/dev/idroid/panel/CameraLink.java",[
+    ("import android.graphics.ImageFormat;", "import android.graphics.ImageFormat;\nimport android.graphics.Rect;"),
+    ("import org.json.JSONObject;", "import org.json.JSONObject;\nimport org.json.JSONArray;"),
+    ('            lenses.put(name, lens);',
+     '''            lens.put("arCalibration", cameraCalibration(id, info));
+            lenses.put(name, lens);'''),
+    ('''    private static Integer scalerRotation(CameraCharacteristics info, int degrees) {''',
+     '''    private static JSONObject cameraCalibration(String id, CameraCharacteristics info) throws JSONException {
+        JSONObject c = new JSONObject();
+        c.put("cameraId", id);
+        c.put("timestampSource", info.get(CameraCharacteristics.SENSOR_INFO_TIMESTAMP_SOURCE));
+        c.put("sensorOrientation", info.get(CameraCharacteristics.SENSOR_ORIENTATION));
+        Rect active = info.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE);
+        if (active != null) c.put("activeArray", new JSONArray().put(active.left).put(active.top).put(active.right).put(active.bottom));
+        if (Build.VERSION.SDK_INT >= 23) {
+            Rect pre = info.get(CameraCharacteristics.SENSOR_INFO_PRE_CORRECTION_ACTIVE_ARRAY_SIZE);
+            if (pre != null) c.put("preCorrectionArray", new JSONArray().put(pre.left).put(pre.top).put(pre.right).put(pre.bottom));
+            float[] k = info.get(CameraCharacteristics.LENS_INTRINSIC_CALIBRATION);
+            if (ArCalibration.intrinsicsValid(k)) putFinite(c, "rawIntrinsics", k);
+            float[] q = info.get(CameraCharacteristics.LENS_POSE_ROTATION);
+            if (ArCalibration.rotationValid(q)) putFinite(c, "poseRotation", q);
+            float[] t = info.get(CameraCharacteristics.LENS_POSE_TRANSLATION);
+            if (ArCalibration.finite(t, 3)) putFinite(c, "poseTranslation", t);
+        }
+        if (Build.VERSION.SDK_INT >= 28) {
+            c.put("poseReference", info.get(CameraCharacteristics.LENS_POSE_REFERENCE));
+            float[] d = info.get(CameraCharacteristics.LENS_DISTORTION);
+            if (ArCalibration.finite(d, 5)) putFinite(c, "distortion", d);
+        }
+        // Never advertise this static sensor-space inventory as calibrated output.
+        c.put("processedFrameIntrinsicsVerified", false);
+        return c;
+    }
+
+    private static void putFinite(JSONObject object, String key, float[] values) throws JSONException {
+        JSONArray array = new JSONArray();
+        for (float value : values) array.put((double)value);
+        object.put(key, array);
+    }
+
+    private static Integer scalerRotation(CameraCharacteristics info, int degrees) {'''),
+])
+for name,dest in [("ArCalibration.java","app/src/dev/idroid/panel"),("ArCalibrationTest.java","tests/host"),("PanelTimedOutputTest.java","tests/host")]:
+    p=src/dest/name
+    if p.exists(): raise RuntimeError(f"refuse overwrite {p}")
+    shutil.copyfile(here/name,p)
+p=src/"guest/camera/arprobe.m"
+if p.exists(): raise RuntimeError(f"refuse overwrite {p}")
+shutil.copyfile(here/p.name,p)

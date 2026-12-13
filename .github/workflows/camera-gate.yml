@@ -69,6 +69,9 @@ jobs:
           java -cp "$out/classes" dev.idroid.panel.CameraPlaneCopyTest
           javac --release 8 -Xlint:-options -d "$out/classes" app/src/dev/idroid/panel/CameraPreviewCredit.java tests/host/CameraPreviewCreditTest.java
           java -cp "$out/classes" dev.idroid.panel.CameraPreviewCreditTest
+          javac --release 8 -Xlint:-options -d "$out/classes" app/src/dev/idroid/panel/ArCalibration.java app/src/dev/idroid/panel/PanelOutput.java tests/host/ArCalibrationTest.java tests/host/PanelTimedOutputTest.java
+          java -cp "$out/classes" dev.idroid.panel.ArCalibrationTest
+          java -cp "$out/classes" dev.idroid.panel.PanelTimedOutputTest
           bash scripts/test-stability-host.sh
   icon-metadata:
     strategy:
@@ -116,3 +119,5 @@ jobs:
           xcrun --sdk iphoneos --show-sdk-version
           scripts/build-camera.sh
           test -s build/camera/ISP.mediacapture
+          xcrun -sdk iphoneos clang -arch arm64e -miphoneos-version-min=16.0 -fobjc-arc -framework Foundation -framework ARKit -framework CoreVideo guest/camera/arprobe.m -o build/camera/arprobe
+          test -s build/camera/arprobe
