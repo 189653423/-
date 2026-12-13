@@ -16,6 +16,10 @@ public final class ArCalibrationTest {
         check(ArCalibration.rotationValid(new float[]{0,0,0.7071068f,0.7071068f}));
         check(!ArCalibration.finite(new float[]{0,Float.NEGATIVE_INFINITY,0},3));
         check(ArCalibration.finite(new float[]{0.001f,0.002f,0.003f},3));
-        System.out.println("PASS: reported AR calibration validation, missing/nonfinite data rejected");
+        // Real hardware probe: static rear is centered, per-frame rear and front report zero centers.
+        check(ArCalibration.intrinsicsValid(new float[]{2709.375f,2709.375f,2048,1536,0}));
+        check(!ArCalibration.intrinsicsValid(new float[]{2709.375f,2709.375f,0,0,0}));
+        check(!ArCalibration.intrinsicsValid(new float[]{2843.7502f,2843.7502f,0,0,0}));
+        System.out.println("PASS: reported AR calibration validation, missing/nonfinite and zero optical centers rejected");
     }
 }

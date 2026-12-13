@@ -9,7 +9,9 @@ final class ArCalibration {
         return true;
     }
     static boolean intrinsicsValid(float[] k) {
-        return finite(k,5) && k[0]>0 && k[1]>0;
+        // A zero principal point on both axes is not a usable AR calibration.
+        // Keep the raw value for diagnostics, never invent a centered substitute.
+        return finite(k,5) && k[0]>0 && k[1]>0 && k[2]>0 && k[3]>0;
     }
     static boolean rotationValid(float[] q) {
         if (!finite(q,4)) return false;

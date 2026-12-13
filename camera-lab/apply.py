@@ -312,3 +312,30 @@ for name,dest in [("CameraFramePair.java","app/src/dev/idroid/panel"),
     p=src/dest/name
     if p.exists(): raise RuntimeError(f"refuse overwrite {p}")
     shutil.copyfile(here/name,p)
+
+
+# Real Vivo diagnostics showed auxiliary gyro samples can arrive before an
+# attitude callback despite having a later timestamp. Retain a small causal
+# history so the fused packet never borrows a future rate or acceleration.
+edit("app/src/dev/idroid/panel/MotionSensors.java",[
+    ('handler.post(() -> { rateTime = 0; accelerationTime = 0; });',
+     'handler.post(() -> { rateHistory.clear(); accelerationHistory.clear(); });'),
+    ('''    private final float[] lastRate = new float[3], lastAcceleration = new float[3];
+    private long rateTime, accelerationTime;''',
+     '''    private final MotionAuxHistory rateHistory = new MotionAuxHistory();
+    private final MotionAuxHistory accelerationHistory = new MotionAuxHistory();'''),
+    ('''                System.arraycopy(e.values, 0, lastRate, 0, 3);
+                rateTime = e.timestamp;''',
+     '''                rateHistory.add(e.timestamp, e.values[0], e.values[1], e.values[2]);'''),
+    ('''                for (int i = 0; i < 3; ++i) lastAcceleration[i] = -e.values[i] / G;
+                accelerationTime = e.timestamp;''',
+     '''                accelerationHistory.add(e.timestamp, -e.values[0] / G, -e.values[1] / G, -e.values[2] / G);'''),
+    ('''            if (rateTime > 0 && Math.abs(e.timestamp - rateTime) < 100_000_000L) System.arraycopy(lastRate, 0, m, 4, 3);
+            if (accelerationTime > 0 && Math.abs(e.timestamp - accelerationTime) < 100_000_000L) System.arraycopy(lastAcceleration, 0, m, 7, 3);''',
+     '''            rateHistory.copyAt(e.timestamp, m, 4);
+            accelerationHistory.copyAt(e.timestamp, m, 7);'''),
+])
+for name,dest in [("MotionAuxHistory.java","app/src/dev/idroid/panel"),("MotionAuxHistoryTest.java","tests/host")]:
+    p=src/dest/name
+    if p.exists(): raise RuntimeError(f"refuse overwrite {p}")
+    shutil.copyfile(here/name,p)

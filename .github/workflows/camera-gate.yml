@@ -74,6 +74,8 @@ jobs:
           java -cp "$out/classes" dev.idroid.panel.PanelTimedOutputTest
           javac --release 8 -Xlint:-options -d "$out/classes" app/src/dev/idroid/panel/CameraFramePair.java tests/host/CameraFramePairTest.java
           java -cp "$out/classes" dev.idroid.panel.CameraFramePairTest
+          javac --release 8 -Xlint:-options -d "$out/classes" app/src/dev/idroid/panel/MotionAuxHistory.java tests/host/MotionAuxHistoryTest.java
+          java -cp "$out/classes" dev.idroid.panel.MotionAuxHistoryTest
           bash scripts/test-stability-host.sh
   icon-metadata:
     strategy:

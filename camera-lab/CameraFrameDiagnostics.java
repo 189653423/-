@@ -51,7 +51,8 @@ final class CameraFrameDiagnostics {
                 .append(" opticalStabilization=").append(r.get(CaptureResult.LENS_OPTICAL_STABILIZATION_MODE));
             if(Build.VERSION.SDK_INT>=23) {
                 float[] k=r.get(CaptureResult.LENS_INTRINSIC_CALIBRATION);
-                s.append(" rawIntrinsics=").append(ArCalibration.intrinsicsValid(k)?Arrays.toString(k):"unavailable");
+                s.append(" rawIntrinsics=").append(k==null?"unavailable":Arrays.toString(k))
+                 .append(" rawIntrinsicsUsable=").append(ArCalibration.intrinsicsValid(k));
             }
             if(Build.VERSION.SDK_INT>=28)
                 s.append(" distortionMode=").append(r.get(CaptureResult.DISTORTION_CORRECTION_MODE))
