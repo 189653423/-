@@ -54,8 +54,34 @@ class InventoryTests(unittest.TestCase):
 
     def test_duplicate_label(self):
         self.save(CACHE, {"LaunchDaemons": {"a": self.akd, "b": self.akd}})
-        with self.assertRaises(ValueError):
-            inventory(self.root)
+        r = inventory(self.root)
+        self.assertFalse(r["inventory_complete"])
+        self.assertEqual(self.status("account", "com.apple.akd"), "ambiguous-duplicate-label")
+        self.assertEqual(r["groups"]["account"]["com.apple.akd"]["prepared_count"], 2)
+
+    def test_unrelated_duplicate(self):
+        j = {"Label": "com.example.unrelated"}
+        self.save(CACHE, {"LaunchDaemons": {"a": self.akd, "b": j, "c": j}})
+        r = inventory(self.root)
+        self.assertFalse(r["inventory_complete"])
+        self.assertEqual(self.status("account", "com.apple.akd"), "registered-not-runtime-verified")
+        self.assertEqual(r["inventory_issues"]["prepared"][0]["count"], 2)
+
+    def test_missing_label(self):
+        self.save(self.original, {"LaunchDaemons": {"a": self.akd, "b": {"Program": "/test"}}})
+        r = inventory(self.root)
+        self.assertFalse(r["inventory_complete"])
+        self.assertEqual(r["inventory_issues"]["original"], [{"key": "b", "issue": "missing-job-label"}])
+
+    def test_original_duplicate(self):
+        self.save(self.original, {"LaunchDaemons": {"a": self.akd, "b": self.akd}})
+        self.assertEqual(self.status("account", "com.apple.akd"), "ambiguous-duplicate-label")
+
+    def test_invalid_job_entry(self):
+        self.save(CACHE, {"LaunchDaemons": {"a": self.akd, "b": "invalid"}})
+        r = inventory(self.root)
+        self.assertEqual(r["inventory_issues"]["prepared"], [{"key": "b", "issue": "invalid-job-entry"}])
+        self.assertFalse(r["inventory_complete"])
 
     def test_invalid_disabled_value(self):
         self.save(DISABLED, {"com.apple.akd": "false"})

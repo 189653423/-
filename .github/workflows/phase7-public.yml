@@ -2,7 +2,7 @@ name: Phase 7 native public Apple connectivity (no account, no APK)
 on:
   push:
     branches: [stability-apple-services]
-    paths: ['phase7-lab/public_probe.m', 'phase7-lab/stage_public.py', '.github/workflows/phase7-public.yml']
+    paths: ['phase7-lab/public_probe.m', 'phase7-lab/stage_public.py', 'phase7-lab/audit.py', 'phase7-lab/test_audit.py', '.github/workflows/phase7-public.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -99,7 +99,10 @@ jobs:
           dput build/android/ikernel "$IK"
           scripts/prepare-data.sh
           install -D -m 0755 build/guest/public-probe "$root/usr/local/bin/public-probe"
-          python3 "$GITHUB_WORKSPACE/phase7-lab/audit.py" "$root" > "$RUNNER_TEMP/inventory.json"
+          (cd "$GITHUB_WORKSPACE/phase7-lab"; python3 -m unittest -v test_audit.py)
+          audit_status=0
+          python3 "$GITHUB_WORKSPACE/phase7-lab/audit.py" "$root" > "$RUNNER_TEMP/inventory.json" 2> "$RUNNER_TEMP/inventory-errors.log" || audit_status=$?
+          echo "$audit_status" > "$RUNNER_TEMP/inventory-status.txt"
           python3 "$GITHUB_WORKSPACE/phase7-lab/stage_public.py" "$root/System/Library/xpc/launchd.plist"
           "$IK" --root "$root" --local-dns --log load --panel-port 0 /sbin/launchd > "$RUNNER_TEMP/phase7-boot.log" 2>&1 &
           boot=$!
@@ -112,12 +115,15 @@ jobs:
           cat "$RUNNER_TEMP/public.log"
           grep -q '^probe-finished$' "$RUNNER_TEMP/public.log"
           grep -q '^public-checks=4/4$' "$RUNNER_TEMP/public.log"
+          test "$audit_status" = 0
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: phase7-public-results
           path: |
             ${{ runner.temp }}/inventory.json
+            ${{ runner.temp }}/inventory-errors.log
+            ${{ runner.temp }}/inventory-status.txt
             ${{ runner.temp }}/public.log
             ${{ runner.temp }}/phase7-boot.log
           if-no-files-found: warn

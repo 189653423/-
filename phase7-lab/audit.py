@@ -30,29 +30,43 @@ def jobs(path):
     if not isinstance(entries, dict):
         raise ValueError("missing LaunchDaemons")
     result = {}
-    for value in entries.values():
+    issues = []
+    for key, value in entries.items():
         if not isinstance(value, dict):
-            raise ValueError("invalid job entry")
+            issues.append({"key": key, "issue": "invalid-job-entry"})
+            continue
         label = value.get("Label")
-        if not isinstance(label, str) or not label or label in result:
-            raise ValueError("missing or duplicate job label")
-        result[label] = value
-    return result
+        if not isinstance(label, str) or not label:
+            issues.append({"key": key, "issue": "missing-job-label"})
+            continue
+        result.setdefault(label, []).append(value)
+    for label, matches in result.items():
+        if len(matches) > 1:
+            issues.append({"label": label, "issue": "duplicate-label", "count": len(matches)})
+    return result, issues
 
 
 def inventory(root):
     root = Path(root).resolve()
-    original = jobs(root / (str(CACHE) + ".orig"))
-    prepared = jobs(root / CACHE)
+    original, original_issues = jobs(root / (str(CACHE) + ".orig"))
+    prepared, prepared_issues = jobs(root / CACHE)
     disabled_path = root / DISABLED
     disabled = load(disabled_path) if disabled_path.exists() else {}
     if any(type(v) is not bool for v in disabled.values()):
         raise ValueError("invalid disabled.plist values")
     result = {"kind": "static-inventory", "native_acceptance": "not-run", "disabled_map_present": disabled_path.exists(), "groups": {}}
+    result["inventory_issues"] = {"original": original_issues, "prepared": prepared_issues}
+    result["inventory_complete"] = not (original_issues or prepared_issues)
     for group, labels in GROUPS.items():
         report = {}
         for label in labels:
-            job = prepared.get(label)
+            matches = prepared.get(label, [])
+            original_count = len(original.get(label, []))
+            if original_count > 1 or len(matches) > 1:
+                report[label] = {"state": "ambiguous-duplicate-label", "original_count": original_count,
+                                 "prepared_count": len(matches), "mach_service_count": None, "eager_start": None}
+                continue
+            job = matches[0] if matches else None
             if label not in original:
                 state = "not-in-original-cache"
             elif job is None:
