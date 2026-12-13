@@ -45,7 +45,8 @@ int main(void) {
     NSURLSessionConfiguration *cfg=NSURLSessionConfiguration.ephemeralSessionConfiguration;
     cfg.HTTPCookieStorage=nil; cfg.HTTPShouldSetCookies=NO;
     cfg.URLCredentialStorage=nil; cfg.URLCache=nil;
-    cfg.waitsForConnectivity=YES;
+    // Network readiness was already observed with a bounded wait above.
+    cfg.waitsForConnectivity=NO;
     cfg.timeoutIntervalForRequest=12; cfg.timeoutIntervalForResource=24;
     NSURLSession *session=[NSURLSession sessionWithConfiguration:cfg delegate:[NoRedirect new] delegateQueue:nil];
     NSArray *requests=@[

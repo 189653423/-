@@ -1403,3 +1403,9 @@ edit("kernel/proc.cpp",[
   threads::kill_others();
   threads::reset_after_fork();'''),
 ])
+
+# The dual-stack publisher writes/removes IPv6 in the same transaction as
+# IPv4 and DNS, including IPv4-only hosts. Authorize only its own IPv6 key.
+edit("guest/dns/idroid-dns.entitlements", [
+    ("\t\t\t<string>State:/Network/Service/dev.idroid.en0/IPv4</string>", "\t\t\t<string>State:/Network/Service/dev.idroid.en0/IPv4</string>\n\t\t\t<string>State:/Network/Service/dev.idroid.en0/IPv6</string>"),
+])

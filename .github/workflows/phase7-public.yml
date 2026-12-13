@@ -41,7 +41,10 @@ jobs:
           cd "$RUNNER_TEMP/idroid-src"
           mkdir -p build/guest
           xcrun --sdk iphoneos clang -arch arm64e -miphoneos-version-min=16.0 -O1 -fobjc-arc -framework Foundation -framework Security -framework Network "$GITHUB_WORKSPACE/phase7-lab/public_probe.m" -o build/guest/public-probe
+          python3 "$GITHUB_WORKSPACE/phase7-lab/check_dns_entitlements.py" "$RUNNER_TEMP/idroid-src"
           scripts/build-dns.sh
+          codesign -d --entitlements :- build/guest-dns/idroid-dns > "$RUNNER_TEMP/dns-signed.plist"
+          python3 -c 'import plistlib,sys; assert plistlib.load(open(sys.argv[1],"rb")) == plistlib.load(open(sys.argv[2],"rb"))' guest/dns/idroid-dns.entitlements "$RUNNER_TEMP/dns-signed.plist"
           cp build/guest-dns/idroid-dns build/guest/
       - uses: actions/upload-artifact@v4
         with:
