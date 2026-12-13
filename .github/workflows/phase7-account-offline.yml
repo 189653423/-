@@ -1,0 +1,137 @@
+name: Phase 7 offline original Account daemon startup
+on:
+  push:
+    branches: [stability-apple-services]
+    paths: ['phase7-lab/stage_account.py', 'phase7-lab/account_startup.m', 'phase7-lab/check_account_startup.py', '.github/workflows/phase7-account-offline.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: phase7-account-offline-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  NDK_VERSION: 29.0.14206865
+  IPSW_URL: https://updates.cdn-apple.com/2026FallFCS/c88fcdd7-5c0b-4f57-81f3-42fc081327fc/iPhone14,7_27.2.1_24B156_Restore.ipsw
+jobs:
+  kernel:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - run: bash staging/materialize.sh "$RUNNER_TEMP/idroid-src"
+      - name: Build ARM64 kernel
+        run: |
+          cd "$RUNNER_TEMP/idroid-src"
+          export ANDROID_NDK="$ANDROID_HOME/ndk/$NDK_VERSION"
+          if [ ! -d "$ANDROID_NDK" ]; then "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;$NDK_VERSION"; fi
+          scripts/build.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: phase7-account-kernel
+          path: ${{ runner.temp }}/idroid-src/build/android/ikernel
+          if-no-files-found: error
+  guest-binaries:
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - run: bash staging/materialize.sh "$RUNNER_TEMP/idroid-src"
+      - name: Build real iOS arm64e network tests
+        run: |
+          cd "$RUNNER_TEMP/idroid-src"
+          mkdir -p build/guest
+          xcrun --sdk iphoneos clang -arch arm64e -miphoneos-version-min=16.0 -O1 -fobjc-arc -framework Foundation "$GITHUB_WORKSPACE/phase7-lab/account_startup.m" -o build/guest/account-startup
+      - uses: actions/upload-artifact@v4
+        with:
+          name: phase7-account-guest
+          path: ${{ runner.temp }}/idroid-src/build/guest/
+          if-no-files-found: error
+  execute:
+    needs: [kernel, guest-binaries]
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 20
+    env:
+      IDROID_TARGET: local
+    steps:
+      - uses: actions/checkout@v4
+      - run: bash staging/materialize.sh "$RUNNER_TEMP/idroid-src"
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26.0'
+          cache: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: phase7-account-kernel
+          path: ${{ runner.temp }}/idroid-src/build/android
+      - uses: actions/download-artifact@v4
+        with:
+          name: phase7-account-guest
+          path: ${{ runner.temp }}/idroid-src/build/guest
+      - name: Set local runtime path
+        run: echo "IDROID_LOCAL_DIR=$RUNNER_TEMP/idroid-local" >> "$GITHUB_ENV"
+      - name: Reclaim unused SDK space on disposable ARM64 runner
+        run: |
+          df -h /
+          for dir in /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/share/boost /usr/local/share/powershell /opt/hostedtoolcache/CodeQL; do
+            if [ -d "$dir" ]; then sudo du -sh "$dir"; sudo rm -rf -- "$dir"; fi
+          done
+          if command -v docker >/dev/null; then sudo docker image prune -af || true; fi
+          df -h /
+      - name: Prepare real firmware as upstream CI does
+        run: |
+          set -euxo pipefail
+          cd "$RUNNER_TEMP/idroid-src"
+          mkdir -p "$IDROID_LOCAL_DIR"
+          df -h "$IDROID_LOCAL_DIR"
+          test "$(df --output=avail -BG "$IDROID_LOCAL_DIR" | tail -1 | tr -dc 0-9)" -ge 40
+          chmod 755 build/android/ikernel build/guest/*
+          scripts/build-fwprep.sh host
+          curl -fsSL --retry 5 --retry-all-errors -C - -o "$IDROID_LOCAL_DIR/fw.ipsw" "$IPSW_URL"
+          build/host/fwprep install -local-ipsw -firmware "$IDROID_LOCAL_DIR/firmware" -root "$IDROID_LOCAL_DIR/root" -ikernel "$PWD/build/android/ikernel" < "$IDROID_LOCAL_DIR/fw.ipsw" 2>&1 | grep -v '^progress ' | tail -60
+          rm -f "$IDROID_LOCAL_DIR/fw.ipsw"
+      - name: Boot original account jobs in a network-isolated disposable guest
+        run: |
+          set -euxo pipefail
+          cd "$RUNNER_TEMP/idroid-src"
+          root="$IDROID_LOCAL_DIR/root"
+          . scripts/device.sh
+          dkill
+          dput build/android/ikernel "$IK"
+          scripts/prepare-data.sh
+          install -D -m 0755 build/guest/account-startup "$root/usr/local/bin/account-startup"
+          python3 "$GITHUB_WORKSPACE/phase7-lab/stage_account.py" "$root" --disposable-offline
+          cp "$root/usr/local/share/idroid-phase7/account-startup.json" "$RUNNER_TEMP/account-manifest.json"
+          # Fail closed if network namespace isolation cannot be created. No external traffic,
+          # no Apple account, no identity changes, and never run the guest itself as root.
+          sudo unshare --net -- sh -ec '
+            ip link set lo up
+            test "$(ls /sys/class/net | wc -l)" = 1 || test -z "$(ip -o link show | grep -v " lo:")"
+            test -z "$(ip route show default)"
+            test -z "$(ip -6 route show default)"
+            echo "offline namespace verified"
+            exec runuser -u "$1" -- "$2" --root "$3" --log load --panel-port 0 /sbin/launchd
+          ' sh "$(id -un)" "$IK" "$root" > "$RUNNER_TEMP/account-boot.log" 2>&1 &
+          boot=$!
+          trap 'dkill; kill "$boot" 2>/dev/null || true' EXIT
+          for i in $(seq 1 90); do
+            if ! kill -0 "$boot" 2>/dev/null; then break; fi
+            if grep -q '^startup-probe-finished$' "$root/private/var/tmp/phase7-account-startup.log" 2>/dev/null; then
+              # Give the restored on-demand services a brief opportunity to exec.
+              sleep 5
+              break
+            fi
+            sleep 1
+          done
+          cp "$root/private/var/tmp/phase7-account-startup.log" "$RUNNER_TEMP/account-startup.log"
+          grep -q '^offline namespace verified$' "$RUNNER_TEMP/account-boot.log"
+          python3 "$GITHUB_WORKSPACE/phase7-lab/check_account_startup.py" "$RUNNER_TEMP/account-manifest.json" "$RUNNER_TEMP/account-boot.log" "$RUNNER_TEMP/account-startup.log" | tee "$RUNNER_TEMP/account-results.json"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: phase7-account-offline-results
+          path: |
+            ${{ runner.temp }}/account-manifest.json
+            ${{ runner.temp }}/account-boot.log
+            ${{ runner.temp }}/account-startup.log
+            ${{ runner.temp }}/account-results.json
+          if-no-files-found: warn
