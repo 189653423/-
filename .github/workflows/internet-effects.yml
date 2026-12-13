@@ -1,0 +1,41 @@
+name: Safari and inherited graphics effects (no APK)
+on:
+  push:
+    branches: [stability-internet]
+    paths: ['.github/workflows/internet-effects.yml', 'internet-lab/**', 'graphics-lab/**', 'staging/**']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  effects:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - run: bash staging/materialize.sh "$RUNNER_TEMP/idroid-src"
+      - name: Install Vulkan ICD and shader tooling
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y llvm spirv-tools spirv-cross mesa-vulkan-drivers vulkan-tools vulkan-validationlayers libvulkan1
+          vulkaninfo --summary
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest
+      - name: Materialize exact patched translator
+        run: |
+          cd "$RUNNER_TEMP/idroid-src"
+          scripts/gpu-sources.sh metal2vulkan
+      - name: Execute framebuffer-fetch rendering
+        run: |
+          cd "$RUNNER_TEMP/idroid-src/work/src/metal2vulkan"
+          RUSTFLAGS='--cfg m2v_cpu_icd' cargo nextest run --release --no-fail-fast -p metal2vulkan-runtime --lib tests::fetch --no-capture
+      - name: Execute imageblock operations
+        if: ${{ !cancelled() }}
+        run: |
+          cd "$RUNNER_TEMP/idroid-src/work/src/metal2vulkan"
+          RUSTFLAGS='--cfg m2v_cpu_icd' cargo nextest run --release --no-fail-fast -p metal2vulkan-runtime --lib tests::imageblock --no-capture
+      - name: Execute render-pass operations
+        if: ${{ !cancelled() }}
+        run: |
+          cd "$RUNNER_TEMP/idroid-src/work/src/metal2vulkan"
+          RUSTFLAGS='--cfg m2v_cpu_icd' cargo nextest run --release --no-fail-fast -p metal2vulkan-runtime --lib tests::render_pass --no-capture
