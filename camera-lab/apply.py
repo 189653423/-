@@ -45,3 +45,61 @@ for name, dest in [("CameraPlaneCopy.java","app/src/dev/idroid/panel"),("CameraP
     p=src/dest/name
     if p.exists(): raise RuntimeError(f"refuse overwrite {p}")
     shutil.copyfile(here/name,p)
+
+
+# Prevent sensor samples that are too old for the kernel's timestamp mapping
+# from being re-labelled "now". Preserve orientation state and touch events.
+edit("kernel/iokit.cpp",[
+    ('#include "darwin.h"', '#include "darwin.h"\n#include "motion_timestamp.h"'),
+    ('''  } else if (in.kind == hostlink::Input::kSensor) {
+    for (const auto& m : kMotionSensors) {''',
+     '''  } else if (in.kind == hostlink::Input::kSensor) {
+    if (in.a != hostlink::kOrientation &&
+        !motion_timestamp_current(in.time_ns, now_ns())) return;
+    for (const auto& m : kMotionSensors) {'''),
+    ('''  } else if (in.kind == hostlink::Input::kDeviceMotion) {
+    static const int node''',
+     '''  } else if (in.kind == hostlink::Input::kDeviceMotion) {
+    if (!motion_timestamp_current(in.time_ns, now_ns())) return;
+    static const int node'''),
+])
+# Camera open with permission already granted does not need the UI looper.
+# Keep the permission prompt on that looper, recheck client ownership.
+edit("app/src/dev/idroid/panel/CameraLink.java",[
+    ('''            activity.runOnUiThread(() -> {
+                if (closed || current != active) return;
+                if (activity.checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED)
+                    handler.post(() -> open(active));
+                else activity.requestPermissions(new String[]{Manifest.permission.CAMERA}, REQUEST);
+            });''',
+     '''            if (activity.checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
+                handler.post(() -> open(active));
+            } else activity.runOnUiThread(() -> {
+                if (closed || current != active) return;
+                if (activity.checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED)
+                    handler.post(() -> open(active));
+                else activity.requestPermissions(new String[]{Manifest.permission.CAMERA}, REQUEST);
+            });'''),
+    # Do not let a queued frame from a released client consume the next one's writer.
+    ('''                    try { out.write(frame); }
+                    catch (IOException e) { disconnect(client.socket); }''',
+     '''                    try {
+                        if (!closed && current == client) out.write(frame);
+                    } catch (IOException e) { disconnect(client.socket); }'''),
+])
+# Avoid stale auxiliary motion components on re-registration, but do not
+# take MotionSensors' monitor while calling PanelLink (lock order).
+edit("app/src/dev/idroid/panel/MotionSensors.java",[
+    ('            if (us == 0) return;\n            int at = Math.max(us, FASTEST_US);',
+     '''            handler.post(() -> { rateTime = 0; accelerationTime = 0; });
+            if (us == 0) return;
+            int at = Math.max(us, FASTEST_US);'''),
+    ('if (Math.abs(e.timestamp - rateTime) < 100_000_000L)',
+     'if (rateTime > 0 && Math.abs(e.timestamp - rateTime) < 100_000_000L)'),
+    ('if (Math.abs(e.timestamp - accelerationTime) < 100_000_000L)',
+     'if (accelerationTime > 0 && Math.abs(e.timestamp - accelerationTime) < 100_000_000L)'),
+])
+for name,dest in [("motion_timestamp.h","kernel"),("motion_timestamp_test.cpp","tests/host")]:
+    p=src/dest/name
+    if p.exists(): raise RuntimeError(f"refuse overwrite {p}")
+    shutil.copyfile(here/name,p)
