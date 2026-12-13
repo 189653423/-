@@ -367,32 +367,6 @@ for name,dest in [("nv12_scale_workspace.h","guest/camera"),("nv12_scale_workspa
     shutil.copyfile(here/name,p)
 
 
-# Keep vImage's workspace per stream and per plane, with a bounded size.
-# Exact same scaler and flags; automatic allocation remains the fallback.
-edit("guest/camera/provider.m",[
-    ('#include <Accelerate/Accelerate.h>', '#include <Accelerate/Accelerate.h>\n#include "nv12_scale_workspace.h"'),
-    ('''static bool fill_nv12(CVPixelBufferRef pixel, uint8_t *bytes, size_t width,
-                      size_t height) {''',
-     '''static bool fill_nv12(CVPixelBufferRef pixel, uint8_t *bytes, size_t width,
-                      size_t height, struct NV12ScaleWorkspace workspace[2]) {'''),
-    ('''      err = p ? vImageScale_CbCr8(&src, &dst, NULL, kvImageNoFlags)
-              : vImageScale_Planar8(&src, &dst, NULL, kvImageNoFlags);''',
-     '''      err = nv12_scale(&workspace[p], &src, &dst, p != 0);'''),
-    ('  uint8_t *buf = NULL;\n  int count = 0;',
-     '  uint8_t *buf = NULL;\n  struct NV12ScaleWorkspace workspace[2] = {0};\n  int count = 0;'),
-    ('fill_nv12(pixel, buf + 8, frameWidth, frameHeight)', 'fill_nv12(pixel, buf + 8, frameWidth, frameHeight, workspace)'),
-    ('  free(buf);\n  close(fd);', '  free(buf);\n  nv12_workspace_clear(&workspace[0]);\n  nv12_workspace_clear(&workspace[1]);\n  close(fd);'),
-])
-edit("app/src/dev/idroid/panel/CameraLink.java",[
-    ('            OutputStream out = client.socket.getOutputStream();\n            Size still = stillSize(activity, info, sizes);',
-     '            OutputStream out = client.socket.getOutputStream();\n            client.diagnostics.characteristics(info);\n            Size still = stillSize(activity, info, sizes);'),
-])
-for name,dest in [("nv12_scale_workspace.h","guest/camera"),("nv12_scale_workspace_test.c","tests/host")]:
-    p=src/dest/name
-    if p.exists(): raise RuntimeError(f"refuse overwrite {p}")
-    shutil.copyfile(here/name,p)
-
-
 # Pass valid factory geometry through the existing device capability/profile
 # path. Keep it explicitly nominal: a per-frame zero optical center and OIS
 # are not enough to claim an actual ARKit calibration.
