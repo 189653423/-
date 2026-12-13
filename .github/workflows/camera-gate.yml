@@ -129,3 +129,22 @@ jobs:
           test -s build/camera/ISP.mediacapture
           xcrun -sdk iphoneos clang -arch arm64e -miphoneos-version-min=16.0 -fobjc-arc -framework Foundation -framework ARKit -framework CoreVideo guest/camera/arprobe.m -o build/camera/arprobe
           test -s build/camera/arprobe
+
+      - name: Build foreground guest AR diagnostic app (not Android APK)
+        run: |
+          set -euxo pipefail
+          app="$RUNNER_TEMP/ar-test/Payload/GuestARProbe.app"
+          mkdir -p "$app"
+          cp camera-lab/GuestARProbe-Info.plist "$app/Info.plist"
+          plutil -lint "$app/Info.plist"
+          xcrun --sdk iphoneos clang -arch arm64e -miphoneos-version-min=16.0 -O2 -fobjc-arc \
+            -framework UIKit -framework Foundation -framework ARKit -framework SceneKit -framework AVFoundation -framework CoreVideo \
+            camera-lab/GuestARProbe.m -o "$app/GuestARProbe"
+          codesign -fs - "$app"
+          codesign --verify "$app"
+          (cd "$RUNNER_TEMP/ar-test" && zip -qr "$RUNNER_TEMP/GuestARProbe.ipa" Payload)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: GuestARProbe
+          path: ${{ runner.temp }}/GuestARProbe.ipa
+          if-no-files-found: error
