@@ -381,3 +381,187 @@ for name,dest in [("network_v6.h","kernel"),("network_v6_test.cpp","tests/host")
     p=src/dest/name
     if p.exists(): raise RuntimeError(f"refuse overwrite {p}")
     shutil.copyfile(here/name,p)
+
+
+# Publish both families in one configd transaction. A missing family is
+# explicitly removed on handover; transient snapshots leave both intact.
+edit("guest/dns/idroid-dns.c",[
+    ('''struct Lease {
+  struct in_addr addr, mask, router;
+};''',
+     '''struct Lease {
+  struct in_addr addr, mask, router;
+  struct in6_addr addr6, router6;
+  int prefix6;
+  int have6;
+};'''),
+    ('''static int read_lease(struct Lease* lease) {
+  memset(lease, 0, sizeof *lease);''',
+     '''static int read_lease4(struct Lease* lease) {'''),
+    ('''static CFArrayRef one_address(struct in_addr addr) {''',
+     '''static int prefix6(const struct in6_addr* mask) {
+  int n = 0, ended = 0;
+  for (int i = 0; i < 16; ++i)
+    for (int bit = 7; bit >= 0; --bit) {
+      if (mask->s6_addr[i] & (1u << bit)) {
+        if (ended) return -1;
+        ++n;
+      } else ended = 1;
+    }
+  return n;
+}
+
+// Extract the IPv6 gateway from a bounded Darwin route table. A direct
+// default route has no router address and uses a supplemental DNS service.
+static int router6_from_table(const uint8_t* table, size_t size, unsigned index,
+                              struct in6_addr* router) {
+  size_t offset = 0;
+  while (offset < size) {
+    if (size - offset < sizeof(struct RouteMessage)) return -1;
+    struct RouteMessage msg;
+    memcpy(&msg, table + offset, sizeof msg);
+    if (msg.msglen < sizeof msg || msg.msglen > size - offset) return -1;
+    const uint8_t* p = table + offset + sizeof msg;
+    size_t left = msg.msglen - sizeof msg;
+    const uint8_t* found[kRtaxMax] = {0};
+    for (int bit = 0; bit < kRtaxMax; ++bit) {
+      if (!(msg.addrs & (1 << bit))) continue;
+      if (left < 2) return -1;
+      size_t len = p[0];
+      size_t step = len ? (len + 3) & ~(size_t)3 : 4;
+      if (step > left || (len && len < 2)) return -1;
+      found[bit] = p;
+      p += step; left -= step;
+    }
+    const uint8_t* dst = found[kRtaxDst], *gw = found[kRtaxGateway];
+    if (msg.index == index && (msg.flags & kRtfGateway) && dst && gw &&
+        dst[0] >= 24 && dst[1] == AF_INET6 && gw[0] >= 24 && gw[1] == AF_INET6) {
+      struct in6_addr d;
+      memcpy(&d, dst + 8, 16);
+      if (IN6_IS_ADDR_UNSPECIFIED(&d)) {
+        memcpy(router, gw + 8, 16);
+        // Darwin may embed the link-local scope in the second word.
+        if (IN6_IS_ADDR_LINKLOCAL(router)) { router->s6_addr[2] = 0; router->s6_addr[3] = 0; }
+        return 1;
+      }
+    }
+    offset += msg.msglen;
+  }
+  return 0;
+}
+
+static int read_lease6(struct Lease* lease) {
+  struct ifaddrs* list = NULL;
+  if (getifaddrs(&list)) return -1;
+  for (struct ifaddrs* i = list; i; i = i->ifa_next) {
+    if (strcmp(i->ifa_name, "en0") || !i->ifa_addr || i->ifa_addr->sa_family != AF_INET6 ||
+        !i->ifa_netmask || i->ifa_netmask->sa_family != AF_INET6) continue;
+    struct in6_addr addr = ((struct sockaddr_in6*)i->ifa_addr)->sin6_addr;
+    if (IN6_IS_ADDR_UNSPECIFIED(&addr) || IN6_IS_ADDR_LOOPBACK(&addr) ||
+        IN6_IS_ADDR_LINKLOCAL(&addr) || IN6_IS_ADDR_MULTICAST(&addr)) continue;
+    int prefix = prefix6(&((struct sockaddr_in6*)i->ifa_netmask)->sin6_addr);
+    if (prefix < 0) continue;
+    lease->addr6 = addr; lease->prefix6 = prefix; lease->have6 = 1;
+    break;
+  }
+  freeifaddrs(list);
+  if (!lease->have6) return 0;
+  unsigned index = if_nametoindex("en0");
+  int mib[6] = {CTL_NET, PF_ROUTE, 0, AF_INET6, kNetRtFlags, kRtfGateway};
+  size_t size = 0;
+  if (!index || sysctl(mib, 6, NULL, &size, NULL, 0)) return -1;
+  if (!size) return 1;
+  if (size > 1024 * 1024) return -1;
+  uint8_t* table = malloc(size);
+  if (!table || sysctl(mib, 6, table, &size, NULL, 0)) { free(table); return -1; }
+  int result = router6_from_table(table, size, index, &lease->router6);
+  free(table);
+  return result < 0 ? -1 : 1;
+}
+
+static int read_lease(struct Lease* lease) {
+  memset(lease, 0, sizeof *lease);
+  int v4 = read_lease4(lease), v6 = read_lease6(lease);
+  if (v4 < 0 || v6 < 0) return -1;
+  return v4 || v6;
+}
+
+static CFArrayRef one_address(struct in_addr addr) {'''),
+    ('''static int publish(SCDynamicStoreRef store, const struct Lease* lease) {''',
+     '''static CFStringRef ipv6_string(const struct in6_addr* addr) {
+  char text[INET6_ADDRSTRLEN];
+  if (!inet_ntop(AF_INET6, addr, text, sizeof text)) return NULL;
+  return CFStringCreateWithCString(NULL, text, kCFStringEncodingUTF8);
+}
+
+static CFDictionaryRef ipv6_dictionary(const struct Lease* lease) {
+  CFStringRef ip = ipv6_string(&lease->addr6);
+  CFNumberRef prefix = CFNumberCreate(NULL, kCFNumberIntType, &lease->prefix6);
+  CFStringRef router = IN6_IS_ADDR_UNSPECIFIED(&lease->router6) ? NULL : ipv6_string(&lease->router6);
+  if (!ip || !prefix) { if (ip) CFRelease(ip); if (prefix) CFRelease(prefix); if (router) CFRelease(router); return NULL; }
+  CFArrayRef addresses = CFArrayCreate(NULL, (const void**)&ip, 1, &kCFTypeArrayCallBacks);
+  CFArrayRef prefixes = CFArrayCreate(NULL, (const void**)&prefix, 1, &kCFTypeArrayCallBacks);
+  const void* keys[] = {CFSTR("Addresses"), CFSTR("PrefixLength"), CFSTR("InterfaceName"), CFSTR("Router")};
+  const void* values[] = {addresses, prefixes, CFSTR("en0"), router};
+  CFDictionaryRef result = dictionary(keys, values, router ? 4 : 3);
+  CFRelease(ip); CFRelease(prefix); CFRelease(addresses); CFRelease(prefixes);
+  if (router) CFRelease(router);
+  return result;
+}
+
+static int publish(SCDynamicStoreRef store, const struct Lease* lease) {'''),
+    ('''  CFStringRef ipv4_key = CFSTR(SERVICE_KEY "IPv4"), dns_key = CFSTR(SERVICE_KEY "DNS");''',
+     '''  CFStringRef ipv4_key = CFSTR(SERVICE_KEY "IPv4"), ipv6_key = CFSTR(SERVICE_KEY "IPv6"), dns_key = CFSTR(SERVICE_KEY "DNS");'''),
+    ('''    const void* keys[] = {ipv4_key, dns_key};
+    CFArrayRef gone = CFArrayCreate(NULL, keys, 2, &kCFTypeArrayCallBacks);''',
+     '''    const void* keys[] = {ipv4_key, ipv6_key, dns_key};
+    CFArrayRef gone = CFArrayCreate(NULL, keys, 3, &kCFTypeArrayCallBacks);'''),
+    ('''    CFDictionaryRef dns = dictionary(dns_keys, dns_values, lease->router.s_addr ? 1 : 2);
+    CFRelease(domains);
+    const void* keys[] = {ipv4_key, dns_key};
+    const void* values[] = {ipv4, dns};
+    CFDictionaryRef both = dictionary(keys, values, 2);
+    done = store_set(store, both, NULL, NULL);
+    CFRelease(both);''',
+     '''    CFDictionaryRef dns = dictionary(dns_keys, dns_values,
+        (lease->router.s_addr || !IN6_IS_ADDR_UNSPECIFIED(&lease->router6)) ? 1 : 2);
+    CFRelease(domains);
+    CFDictionaryRef ipv6 = lease->have6 ? ipv6_dictionary(lease) : NULL;
+    CFMutableDictionaryRef both = CFDictionaryCreateMutable(NULL, 3,
+        &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+    CFMutableArrayRef gone = CFArrayCreateMutable(NULL, 2, &kCFTypeArrayCallBacks);
+    if (lease->addr.s_addr) CFDictionarySetValue(both, ipv4_key, ipv4);
+    else CFArrayAppendValue(gone, ipv4_key);
+    if (ipv6) CFDictionarySetValue(both, ipv6_key, ipv6);
+    else CFArrayAppendValue(gone, ipv6_key);
+    CFDictionarySetValue(both, dns_key, dns);
+    done = (!lease->have6 || ipv6) && store_set(store, both, gone, NULL);
+    if (ipv6) CFRelease(ipv6);
+    CFRelease(gone);
+    CFRelease(both);'''),
+    ('''static int still_published(SCDynamicStoreRef store) {
+  CFPropertyListRef dns = store_copy(store, CFSTR(SERVICE_KEY "DNS"));
+  if (!dns) return 0;
+  CFRelease(dns);
+  CFPropertyListRef ipv4 = store_copy(store, CFSTR(SERVICE_KEY "IPv4"));
+  if (!ipv4) return 0;
+  CFRelease(ipv4);
+  return 1;
+}''',
+     '''static int still_published(SCDynamicStoreRef store, const struct Lease* lease) {
+  CFPropertyListRef dns = store_copy(store, CFSTR(SERVICE_KEY "DNS"));
+  CFPropertyListRef ipv4 = store_copy(store, CFSTR(SERVICE_KEY "IPv4"));
+  CFPropertyListRef ipv6 = store_copy(store, CFSTR(SERVICE_KEY "IPv6"));
+  int valid = dns && (!!ipv4 == !!lease->addr.s_addr) && (!!ipv6 == !!lease->have6);
+  if (dns) CFRelease(dns);
+  if (ipv4) CFRelease(ipv4);
+  if (ipv6) CFRelease(ipv6);
+  return valid;
+}'''),
+    ('still_published(store)', 'still_published(store, &last)'),
+    ('enum { kRecheckSeconds = 10 };','enum { kRecheckSeconds = 2 };'),
+    ('''kRecheckSeconds * NSEC_PER_SEC,
+                            NSEC_PER_SEC);''',
+     '''kRecheckSeconds * NSEC_PER_SEC,
+                            200 * NSEC_PER_MSEC);'''),
+])

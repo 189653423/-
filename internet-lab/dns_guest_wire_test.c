@@ -86,5 +86,31 @@ int main(void){
     assert(xpc_dictionary_get_data(rr,"rdata",&n)&&n==16);
     assert(xpc_dictionary_get_int64(xpc_array_get_value(array,1),"error")==-65562);
     xpc_release(array);
+    struct Lease lease={0};lease.have6=1;lease.prefix6=64;
+    assert(inet_pton(AF_INET6,"2001:db8::1",&lease.addr6)==1);
+    assert(inet_pton(AF_INET6,"fe80::1",&lease.router6)==1);
+    CFDictionaryRef v6=ipv6_dictionary(&lease);assert(v6);
+    CFArrayRef prefixes=CFDictionaryGetValue(v6,CFSTR("PrefixLength"));
+    int prefix=-1;assert(CFNumberGetValue(CFArrayGetValueAtIndex(prefixes,0),kCFNumberIntType,&prefix)&&prefix==64);
+    assert(CFEqual(CFDictionaryGetValue(v6,CFSTR("Router")),CFSTR("fe80::1")));
+    CFRelease(v6);
+    memset(&lease.router6,0,16);v6=ipv6_dictionary(&lease);assert(v6&&!CFDictionaryContainsKey(v6,CFSTR("Router")));CFRelease(v6);
+    struct in6_addr mask={0};
+    for(int bits=0;bits<=128;bits++){
+      memset(&mask,0,sizeof mask);
+      for(int i=0;i<bits;i++)mask.s6_addr[i/8]|=1u<<(7-i%8);
+      assert(prefix6(&mask)==bits);
+    }
+    mask.s6_addr[0]=0x7f;assert(prefix6(&mask)<0);
+    uint8_t route[176]={0};struct RouteMessage msg={0};msg.msglen=sizeof route;msg.index=4;msg.flags=2;msg.addrs=7;
+    memcpy(route,&msg,sizeof msg);
+    route[92]=28;route[93]=AF_INET6;
+    route[120]=28;route[121]=AF_INET6;route[128]=0xfe;route[129]=0x80;route[131]=4;route[143]=1;
+    route[148]=28;route[149]=AF_INET6;
+    struct in6_addr gw={0};assert(router6_from_table(route,sizeof route,4,&gw)==1);
+    assert(gw.s6_addr[0]==0xfe&&gw.s6_addr[3]==0&&gw.s6_addr[15]==1);
+    assert(router6_from_table(route,sizeof route-1,4,&gw)<0);
+    assert(router6_from_table(route,sizeof route,5,&gw)==0);
+    puts("PASS: actual IPv6 configd dictionary, all 129 prefixes, scoped gateway and malformed route table");
     puts("PASS: actual guest UDP A/AAAA encoder, TC, no data, malformed labels, overload, resolver failure and XPC record length/errors");
 }
