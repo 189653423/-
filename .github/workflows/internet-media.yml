@@ -135,7 +135,8 @@ jobs:
           mkdir -p "$root/private/var/tmp"
           cp "$RUNNER_TEMP/web-fixture/clip.mp4" "$root/private/var/tmp/idroid-clip.mp4"
           timeout 90 scripts/run.sh /usr/local/bin/decodeprobe /private/var/tmp/idroid-clip.mp4 2>&1 | tee "$RUNNER_TEMP/decode.log"
-          grep -q '^done
+          grep -q '^done$' "$RUNNER_TEMP/decode.log"
+      - name: Boot iOS and run foreground WebKit app
         id: web
         continue-on-error: true
         run: |
@@ -179,40 +180,4 @@ jobs:
             ${{ runner.temp }}/decode.log
             ${{ runner.temp }}/launcher.log
             ${{ runner.temp }}/guest-processes.log
-          if-no-files-found: warn
- "$RUNNER_TEMP/decode.log"
-      - name: Boot iOS and run foreground WebKit app
-        id: web
-        continue-on-error: true
-        run: |
-          set -euxo pipefail
-          cd "$RUNNER_TEMP/idroid-src"
-          root="$IDROID_LOCAL_DIR/root"
-          mkdir -p "$root/usr/libexec" "$root/usr/local/bin" "$root/Applications"
-          cp build/guest/idroid-dns "$root/usr/libexec/idroid-dns"
-          cp build/guest/launchprobe "$root/usr/local/bin/"
-          cp -a build/guest/GuestWebProbe.app "$root/Applications/"
-          . scripts/device.sh
-          dkill
-          dput build/android/ikernel "$IK"
-          scripts/prepare-data.sh
-          python3 "$GITHUB_WORKSPACE/media-lab/stage_job.py" "$root/System/Library/xpc/launchd.plist"
-          "$IK" --root "$root" --local-dns --panel-port 27042 /sbin/launchd > "$RUNNER_TEMP/boot.log" 2>&1 &
-          boot=$!
-          trap 'dkill; kill "$boot" "$(cat "$RUNNER_TEMP/server.pid")" 2>/dev/null || true' EXIT
-          python3 "$GITHUB_WORKSPACE/media-lab/await_report.py" "$root" "$RUNNER_TEMP/web-report.json"
-      - name: Require actual JavaScript and media results
-        if: always()
-        run: |
-          test '${{ steps.js.outcome }}' = success
-          test '${{ steps.web.outcome }}' = success
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: internet-media-logs
-          path: |
-            ${{ runner.temp }}/jsprobe.log
-            ${{ runner.temp }}/http.log
-            ${{ runner.temp }}/boot.log
-            ${{ runner.temp }}/web-report.json
           if-no-files-found: warn
