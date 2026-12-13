@@ -18,7 +18,7 @@ def read(path):
 def write(path, data):
     path.write_bytes(plistlib.dumps(data, fmt=plistlib.FMT_BINARY))
 
-def stage(root):
+def stage(root, baseline=False):
     cache = root / CACHE
     original = read(root / (str(CACHE) + ".orig"))["LaunchDaemons"]
     prepared = read(cache)
@@ -26,7 +26,7 @@ def stage(root):
     disabled_path = root / DISABLED
     disabled = read(disabled_path)
     manifest = {}
-    for label in TARGETS:
+    for label in (() if baseline else TARGETS):
         matches = [(k, v) for k, v in original.items() if isinstance(v, dict) and v.get("Label") == label]
         if len(matches) != 1:
             raise ValueError(f"{label}: expected exactly one original job, got {len(matches)}")
@@ -59,7 +59,7 @@ def stage(root):
     label = "dev.idroid.phase7.account-startup"
     jobs["/System/Library/LaunchDaemons/" + label + ".plist"] = {
         "Label": label, "UserName": "mobile", "RunAtLoad": True, "ProcessType": "Background",
-        "ProgramArguments": ["/usr/local/bin/account-startup"],
+        "ProgramArguments": ["/usr/local/bin/account-startup"] + (["--baseline"] if baseline else []),
         "StandardOutPath": "/private/var/tmp/phase7-account-startup.log",
         "StandardErrorPath": "/private/var/tmp/phase7-account-startup.log",
     }
@@ -74,5 +74,6 @@ if __name__ == "__main__":
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("root", type=Path)
     p.add_argument("--disposable-offline", required=True, action="store_true")
+    p.add_argument("--baseline", action="store_true")
     args = p.parse_args()
-    stage(args.root)
+    stage(args.root, args.baseline)
