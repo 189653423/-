@@ -226,13 +226,6 @@ edit("kernel/bsd_sysctl.cpp",[
     ("if (a[1] == sizeof(kResolve6Name) - 1 && !memcmp(nm, kResolve6Name, a[1])) return resolve6(a);",
      "if (a[1] == sizeof(kResolve6Name) - 1 && !memcmp(nm, kResolve6Name, a[1])) return resolve6(a);\n  if (a[1] == sizeof(kResolveAllName) - 1 && !memcmp(nm, kResolveAllName, a[1])) return resolveall(a);"),
 ])
-# Include the exact affected block in CI output if the pinned source differs.
-p=src/"guest/dns/idroid-dns.c"
-diagnostic=p.read_text()
-begin=diagnostic.find("uint32_t addresses[16] = {0};")
-if begin>=0:
-    end=diagnostic.find("xpc_object_t event",begin)
-    print("PINNED_DNS_XPC_BLOCK\n"+diagnostic[max(0,begin-450):end],flush=True)
 edit("guest/dns/idroid-dns.c",[
     ('int type, const void* addr) {','int type, const void* addr, int error) {'),
     ('addr ? 0 : -65554','addr ? 0 : error'),
@@ -240,6 +233,7 @@ edit("guest/dns/idroid-dns.c",[
     size_t len = sizeof addresses;
     if (sysctlbyname("net.idroid.resolve4", addresses, &len, (void*)q.host, q.host_len) || len < 4)
       len = 0;
+    if (len > sizeof addresses) len = sizeof addresses;
     xpc_object_t results = xpc_array_create(NULL, 0);
     if (q.want_svcb) add_record(results, q.name, 65, NULL);
     struct in6_addr addresses6[16];
