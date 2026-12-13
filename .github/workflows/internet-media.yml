@@ -52,10 +52,15 @@ jobs:
           xcrun --sdk iphoneos clang -arch arm64e -miphoneos-version-min=16.0 -O1 -fobjc-arc -framework Foundation -framework VideoToolbox -framework CoreMedia -framework CoreVideo "$GITHUB_WORKSPACE/media-lab/rawdecode.m" -o build/guest/rawdecode
           scripts/build-dns.sh
           scripts/build-installer.sh
-          scripts/build-audio.sh
+          # Audio is optional in the upstream Docker boot and this video fixture is muted.
+          if xcrun --sdk iphoneos --show-sdk-path >/dev/null && [ -f "$(xcrun --sdk iphoneos --show-sdk-path)/System/Library/Frameworks/CoreAudio.framework/Headers/AudioServerPlugIn.h" ]; then
+            scripts/build-audio.sh
+          else
+            echo "iOS SDK lacks AudioServerPlugIn.h; muted video only, no audio acceptance claim"
+          fi
           cp build/guest-dns/idroid-dns build/guest/
           cp build/guest-installer/idroid-installd build/guest/
-          cp -a build/guest-audio/iDroidAudio.driver build/guest/
+          if [ -f build/guest-audio/iDroidAudio.driver/iDroidAudio ]; then cp -a build/guest-audio/iDroidAudio.driver build/guest/; fi
           tar -cf "$RUNNER_TEMP/media-guest.tar" -C build/guest .
       - uses: actions/upload-artifact@v4
         with:
@@ -163,7 +168,7 @@ jobs:
           cp build/guest/idroid-dns build/guest/idroid-installd "$root/usr/libexec/"
           cp build/guest/launchprobe build/guest/decodeprobe build/guest/rawdecode "$root/usr/local/bin/"
           mkdir -p "$root/Library/Audio/Plug-Ins/HAL"
-          cp -a build/guest/iDroidAudio.driver "$root/Library/Audio/Plug-Ins/HAL/"
+          if [ -f build/guest/iDroidAudio.driver/iDroidAudio ]; then cp -a build/guest/iDroidAudio.driver "$root/Library/Audio/Plug-Ins/HAL/"; fi
           . scripts/device.sh
           dkill
           dput build/android/ikernel "$IK"
