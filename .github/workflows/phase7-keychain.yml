@@ -47,6 +47,7 @@ jobs:
             python3 -c 'import plistlib,sys; group="IDROIDTEST.dev.idroid.phase7."+sys.argv[1]; print(plistlib.dumps({"application-identifier":group,"keychain-access-groups":[group]}).decode(),end="")' "$role" > "$RUNNER_TEMP/phase7-$role.plist"
             codesign -fs - --entitlements "$RUNNER_TEMP/phase7-$role.plist" "build/guest/phase7-key-$role"
           done
+          python3 "$GITHUB_WORKSPACE/phase7-lab/test_integrity.py" build/guest/phase7-key-owner build/guest/phase7-key-other
       - uses: actions/upload-artifact@v4
         with:
           name: phase7-keychain-guest
