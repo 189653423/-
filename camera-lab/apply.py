@@ -50,7 +50,7 @@ for name, dest in [("CameraPlaneCopy.java","app/src/dev/idroid/panel"),("CameraP
 # Prevent sensor samples that are too old for the kernel's timestamp mapping
 # from being re-labelled "now". Preserve orientation state and touch events.
 edit("kernel/iokit.cpp",[
-    ('#include "darwin.h"', '#include "darwin.h"\n#include "motion_timestamp.h"'),
+    ('#include "hostlink.h"', '#include "hostlink.h"\n#include "motion_timestamp.h"'),
     ('''  } else if (in.kind == hostlink::Input::kSensor) {
     for (const auto& m : kMotionSensors) {''',
      '''  } else if (in.kind == hostlink::Input::kSensor) {
