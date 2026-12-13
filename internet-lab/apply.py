@@ -819,13 +819,17 @@ edit("kernel/bsd_net.cpp",[
     }
     case 17: { // ADD_FLOW
       if (size < 36 || size > 4096) return Sys::fail(d::EINVAL_);
-      uint16_t flags,count;memcpy(&flags,buf+32,2);memcpy(&count,buf+34,2);
-      static constexpr uint8_t empty_agent[16]{};
-      if((flags&~2u)||count||memcmp(buf,empty_agent,16))return Sys::fail(d::ENOTSUP_);
+      necp_state::FlowRequest request;
+      int parsed=necp_state::parse_flow_request(buf,size,request);
+      if(parsed){
+        ILOG(kMissing,"NECP ADD_FLOW rejected flags=%#x stats=%u size=%zu error=%d",unsigned(request.flags),unsigned(request.count),size,parsed);
+        return Sys::fail(d::err(parsed));
+      }
       necp_state::Id flow{};
       if(!fill_random(flow.data(),16))return Sys::fail(d::EIO_);
-      flow[9]|=1;int e=g_necp.add_flow(fd,uuid,flow);
+      flow[9]|=1;int e=g_necp.add_flow(fd,uuid,flow,request);
       if(e)return Sys::fail(d::err(e));
+      necp_state::clear_unallocated_stats(buf,request);
       memcpy(buf+16,flow.data(),16);return Sys::ok();
     }'''),
     ('''void net_fd_closed(int fd) { set_inert_ctl(fd, false); }''',
@@ -928,4 +932,18 @@ edit("kernel/bsd_net.cpp",[
   const bool out_if = get && level == IPPROTO_IP && opt == kIpOutIf;'''),
     ('''      if (!getpeername(fd, reinterpret_cast<sockaddr*>(&peer), &size)) value = kInterfaceIndex;''',
      '''      if (!getpeername(fd, reinterpret_cast<sockaddr*>(&peer), &size)) value = loopback(peer) ? 1 : kInterfaceIndex;'''),
+])
+
+
+# IP_OUT_IF is the actual selected guest interface; the inherited HTTP
+# fixture connects to 127.0.0.1 and must expect lo0, not the default en0.
+# Keep the assertion and the subsequent HTTP response check mandatory.
+edit("tests/guest/network.c",[
+    ('''  if (getsockopt(fd, IPPROTO_IP, ip_out_if, &index, &len) || len != sizeof index || index != 4) return 1;''',
+     '''  unsigned loop_index = if_nametoindex("lo0");
+  if (!loop_index || getsockopt(fd, IPPROTO_IP, ip_out_if, &index, &len) ||
+      len != sizeof index || index != (int)loop_index) {
+    fprintf(stderr, "loopback IP_OUT_IF: actual=%d expected=%u\\n", index, loop_index);
+    return 1;
+  }'''),
 ])

@@ -108,6 +108,20 @@ int main(void) {
   assert(syscall(502,nc,4,id,16,reply,sizeof reply)==57);
   uint32_t flags,idx,mtu;memcpy(&flags,reply+5,4);memcpy(&idx,reply+23,4);memcpy(&mtu,reply+32,4);
   assert(flags==0x27&&idx==1&&mtu==16384);
+
+  // A BSD socket flow with an explicit destination/protocol, no fake Nexus.
+  uint8_t override[53]={0};uint16_t flowFlags=0x30;
+  memcpy(override+32,&flowFlags,2);
+  memcpy(override+36,path+5,16);override[52]=IPPROTO_UDP;
+  assert(syscall(502,nc,17,id,16,override,sizeof override)==0);
+  int wrong=socket(AF_INET,SOCK_STREAM,0);assert(wrong>=0);
+  assert(setsockopt(wrong,SOL_SOCKET,0x1111,override+16,16)==-1&&errno==EPROTOTYPE);
+  close(wrong);
+  int real=socket(AF_INET,SOCK_DGRAM,0);assert(real>=0);
+  assert(!setsockopt(real,SOL_SOCKET,0x1111,override+16,16));close(real);
+  assert(syscall(502,nc,4,override+16,16,reply,sizeof reply)==57);
+  memcpy(&idx,reply+23,4);assert(idx==1);
+  assert(syscall(502,nc,18,override+16,16,NULL,0)==0);
   assert(syscall(502,nc,2,id,16,NULL,0)==0);
   close(listener);close(nc2);close(nc);puts("PASS guest NECP registration and actual socket endpoint");
   puts("done");

@@ -140,8 +140,48 @@ inline void select_path(Bytes& base,const Bytes& params){
  if(!ok){flags=0;index=0;mtu=0;}
  set_word(base,7,flags);set_word(base,5,index);set_word(base,10,mtu);
 }
+// XNU necp_client_add_flow: packed 36-byte prefix, naturally aligned
+// 24-byte stats descriptors, then optional sockaddr and protocol byte.
+// On a BSD-only path a zero agent UUID never advertises a Nexus. Register
+// the socket flow; a requested but unavailable Skywalk stats mapping
+// remains explicitly unallocated (addr=0), as in non-SKYWALK XNU.
+struct FlowRequest{
+ uint16_t flags=0,count=0;
+ uint8_t protocol=0;
+ std::array<uint8_t,28> remote{};
+ bool override_remote=false;
+};
+inline int parse_flow_request(const uint8_t* p,size_t n,FlowRequest& r){
+ r={};
+ if(!p||n<36||n>240)return EINVAL;
+ memcpy(&r.flags,p+32,2);memcpy(&r.count,p+34,2);
+ static constexpr uint8_t none[16]{};
+ if(memcmp(p,none,16)||(r.flags&~0x33u))return ENOTSUP;
+ if(r.count>(n-36)/24)return EINVAL;
+ size_t at=36;
+ for(unsigned i=0;i<r.count;++i,at+=24){
+  uint32_t type,version,size;memcpy(&type,p+at,4);memcpy(&version,p+at+4,4);memcpy(&size,p+at+8,4);
+  if(type<1||type>3||version!=1||size<16||size>16384)return EINVAL;
+ }
+ if(r.flags&0x10u){
+  if(n-at<2)return EINVAL;
+  uint8_t len=p[at],family=p[at+1];
+  if(!((len==16&&family==2)||(len==28&&family==30))||len>n-at)return EINVAL;
+  memcpy(r.remote.data(),p+at,len);r.override_remote=true;at+=len;
+ }
+ if(r.flags&0x20u){
+  if(at>=n)return EINVAL;
+  r.protocol=p[at++];
+  if(r.protocol!=IPPROTO_TCP&&r.protocol!=IPPROTO_UDP)return ENOTSUP;
+ }
+ return 0;
+}
+inline void clear_unallocated_stats(uint8_t* p,const FlowRequest& r){
+ const uint64_t address=0;
+ for(unsigned i=0;i<r.count;++i)memcpy(p+36+i*24+16,&address,8);
+}
 struct Binding{Id id;uint64_t socket;int hint;Bytes observed;};
-struct Flow{Id id;Bytes last;bool unread=true;};
+struct Flow{Id id;Bytes last;bool unread=true;FlowRequest request;};
 struct Client{Id id;Bytes parameters;std::vector<Flow> flows;Bytes last;bool unread=true;};
 struct Session{uint64_t key;int hint;std::vector<Client> clients;};
 class Registry{
@@ -239,7 +279,9 @@ class Registry{
   }
  }
  Bytes compose(const Client& c,const Id& id,Bytes base){
-  select_path(base,c.parameters);
+  auto params=c.parameters;
+  for(const auto& f:c.flows)if(f.id==id&&f.request.override_remote){tlv(params,201,f.request.remote.data(),28);break;}
+  select_path(base,params);
   tlv(base,1,c.id.data(),16);
   for(const auto& b:bindings)
    if(b.id==id||(id==c.id&&std::any_of(c.flows.begin(),c.flows.end(),[&](const Flow& f){return f.id==b.id;})))append_flow(base,b);
@@ -312,12 +354,12 @@ public:
   }
   return 0;
  }
- int add_flow(int fd,const Id& parent,const Id& flow){
+ int add_flow(int fd,const Id& parent,const Id& flow,const FlowRequest& request={}){
   std::lock_guard<std::mutex> guard(lock);auto* s=session(cookie(fd));if(!s)return EBADF;
   auto* c=client(*s,parent);if(!c||c->id!=parent)return ENOENT;
   if(zero(flow)||known(flow))return EEXIST;
   if(c->flows.size()>=max_flows)return ENOSPC;
-  c->flows.push_back({flow,{},true});c->unread=true;notify(fd);return 0;
+  c->flows.push_back({flow,{},true,request});c->unread=true;notify(fd);return 0;
  }
  int copy_parameters(int fd,const Id& id,uint8_t* out,size_t cap,size_t& n){
   std::lock_guard<std::mutex> guard(lock);auto* s=session(cookie(fd));if(!s)return EBADF;
@@ -328,6 +370,11 @@ public:
   uint64_t key=cookie(fd);if(!key)return EBADF;
   std::lock_guard<std::mutex> guard(lock);
   if(!zero(id)&&!known(id))return ENOENT;
+  for(auto& owner:sessions)if(auto* c=client(owner,id))if(auto* f=flow(*c,id))if(f->request.protocol){
+   int protocol=0;socklen_t n=sizeof protocol;
+   if(getsockopt(fd,SOL_SOCKET,SO_PROTOCOL,&protocol,&n)<0)return errno;
+   if(protocol!=f->request.protocol)return EPROTOTYPE;
+  }
   auto old=std::find_if(bindings.begin(),bindings.end(),[&](const Binding& b){return b.socket==key;});
   if(old!=bindings.end()){
    if(old->id==id)return 0;

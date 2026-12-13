@@ -26,8 +26,40 @@ static void check_path(){
  }
  puts("PASS: 8000 endpoint-specific NECP paths and interface constraints");
 }
+
+static void check_flow_request(){
+ uint8_t req[36+24+16+1]{};
+ uint16_t flags=0x33,count=1;
+ memcpy(req+32,&flags,2);memcpy(req+34,&count,2);
+ uint32_t type=3,version=1,size=256;
+ memcpy(req+36,&type,4);memcpy(req+40,&version,4);memcpy(req+44,&size,4);
+ const uint8_t address[16]={16,2,0,9,127,0,0,1};
+ memcpy(req+60,address,16);req[76]=IPPROTO_UDP;
+ FlowRequest r;
+ assert(!parse_flow_request(req,sizeof req,r)&&r.override_remote&&r.protocol==IPPROTO_UDP&&r.count==1);
+ assert(!memcmp(r.remote.data(),address,sizeof address));
+ assert(parse_flow_request(req,sizeof req-1,r)==EINVAL);
+ req[0]=1;assert(parse_flow_request(req,sizeof req,r)==ENOTSUP);req[0]=0;
+ assert(!parse_flow_request(req,sizeof req,r));
+ Registry reg;int s=reg.open(0);assert(s>=0);
+ Id id{},f{};id[0]=1;f[0]=2;f[9]=1;
+ uint8_t p[]={11,1,0,0,0,6};assert(!reg.add(s,id,p,sizeof p));
+ assert(!reg.add_flow(s,id,f,r));
+ int tcp=socket(AF_INET,SOCK_STREAM,0),udp=socket(AF_INET,SOCK_DGRAM,0);
+ assert(tcp>=0&&udp>=0&&reg.associate(tcp,f)==EPROTOTYPE&&!reg.associate(udp,f));
+ Bytes base;word(base,7,0x24);word(base,5,4);word(base,10,1500);
+ uint8_t out[512];size_t n=0;
+ assert(!reg.result(s,f,base,out,sizeof out,n,false));
+ Bytes result(out,out+n);assert(get_word(result,5)==1&&get_word(result,7)==0x27);
+ uint64_t marker=42;memcpy(req+52,&marker,8);clear_unallocated_stats(req,r);
+ memcpy(&marker,req+52,8);assert(marker==0);
+ close(tcp);close(udp);close(s);
+ puts("PASS: native socket flow override address/protocol, optional unallocated Skywalk stats and validation");
+}
+
 int main(){
  check_path();
+ check_flow_request();
  Registry reg;uint8_t params[]={11,2,0,0,0,17,0};
  for(int i=0;i<1000;i++){
   int s=reg.open(0),other=reg.open(0);assert(s>=0&&other>=0);
