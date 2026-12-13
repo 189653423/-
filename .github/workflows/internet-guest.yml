@@ -55,7 +55,6 @@ jobs:
     timeout-minutes: 90
     env:
       IDROID_TARGET: local
-      IDROID_LOCAL_DIR: ${{ runner.temp }}/idroid-local
     steps:
       - uses: actions/checkout@v4
       - run: bash staging/materialize.sh "$RUNNER_TEMP/idroid-src"
@@ -71,6 +70,8 @@ jobs:
         with:
           name: internet-guest
           path: ${{ runner.temp }}/idroid-src/build/guest
+      - name: Set local runtime path
+        run: echo "IDROID_LOCAL_DIR=$RUNNER_TEMP/idroid-local" >> "$GITHUB_ENV"
       - name: Prepare real firmware as upstream CI does
         run: |
           set -euxo pipefail
