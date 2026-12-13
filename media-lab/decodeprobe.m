@@ -5,6 +5,27 @@
 #include <stdio.h>
 #include <stdint.h>
 #include <unistd.h>
+#include <dlfcn.h>
+
+static NSDictionary* decoder_spec(BOOL software){
+ if(!software)return nil;
+ // Resolve the real VideoToolbox export at runtime: SDKs differ in
+ // availability. Never report software selection if the key is absent.
+ const CFStringRef* key=dlsym(RTLD_DEFAULT,"kVTVideoDecoderSpecification_EnableHardwareAcceleratedVideoDecoder");
+ if(!key||!*key)return nil;
+ return @{(__bridge NSString*)*key:@NO};
+}
+static void report_decoder(VTDecompressionSessionRef s){
+ const CFStringRef* key=dlsym(RTLD_DEFAULT,"kVTDecompressionPropertyKey_UsingHardwareAcceleratedVideoDecoder");
+ if(!key||!*key){puts("Decoder hardware mode unknown");return;}
+ CFTypeRef value=NULL;
+ OSStatus err=VTSessionCopyProperty(s,*key,kCFAllocatorDefault,&value);
+ if(!err&&value&&CFGetTypeID(value)==CFBooleanGetTypeID())
+   printf("Decoder hardware accelerated=%d\n",CFBooleanGetValue(value));
+ else printf("Decoder hardware mode unavailable status=%d\n",(int)err);
+ if(value)CFRelease(value);
+}
+
 static unsigned frames,distinct;
 static uint64_t previous;
 static OSStatus failure;
@@ -26,11 +47,15 @@ static void decoded(void* ref,void* source,OSStatus status,VTDecodeInfoFlags fla
 }
 int main(int argc,char** argv){@autoreleasepool{
  setvbuf(stdout,NULL,_IONBF,0);
- if(argc==3&&!strcmp(argv[2],"boot")) {
+ BOOL software=argc==3&&!strcmp(argv[2],"software");
+ if(argc==3&&(!strcmp(argv[2],"boot")||software)) {
   // Codec services are demand-launched; do not make decoding depend on SpringBoard.
   // The actual service lookup and decoded frame checks remain mandatory.
   puts("booted guest media probe starting");
  }else if(argc!=2)return 2;
+ NSDictionary* spec=decoder_spec(software);
+ if(software&&!spec){puts("Software decoder specification is unavailable");return 1;}
+ printf("Decoder selection: %s\n",software?"software requested":"native default");
  NSString* path=[NSString stringWithUTF8String:argv[1]];
  NSError* statError=nil;
  NSDictionary* fileInfo=[[NSFileManager defaultManager] attributesOfItemAtPath:path error:&statError];
@@ -54,8 +79,15 @@ int main(int argc,char** argv){@autoreleasepool{
  int samples=0;CMSampleBufferRef sample;
  while(samples<72&&(sample=[out copyNextSampleBuffer])){
   if(!session){
-   OSStatus s=VTDecompressionSessionCreate(NULL,CMSampleBufferGetFormatDescription(sample),NULL,(__bridge CFDictionaryRef)attrs,&cb,&session);
+   CMFormatDescriptionRef fmt=CMSampleBufferGetFormatDescription(sample);
+   if(!fmt){puts("Missing compressed sample format");CFRelease(sample);return 1;}
+   FourCharCode codec=CMFormatDescriptionGetMediaSubType(fmt);
+   CMVideoDimensions dim=CMVideoFormatDescriptionGetDimensions(fmt);
+   printf("Compressed sample codec=%08x size=%d x %d\n",(unsigned)codec,dim.width,dim.height);
+   if(codec!=kCMVideoCodecType_H264||dim.width!=320||dim.height!=180){CFRelease(sample);return 1;}
+   OSStatus s=VTDecompressionSessionCreate(NULL,fmt,(__bridge CFDictionaryRef)spec,(__bridge CFDictionaryRef)attrs,&cb,&session);
    if(s||!session){printf("VT create status %d\n",(int)s);CFRelease(sample);return 1;}
+   report_decoder(session);
   }
   OSStatus s=VTDecompressionSessionDecodeFrame(session,sample,0,NULL,NULL);
   CFRelease(sample);++samples;

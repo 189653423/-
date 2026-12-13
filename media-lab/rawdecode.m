@@ -4,6 +4,27 @@
 #include <stdio.h>
 #include <stdint.h>
 #include <unistd.h>
+#include <dlfcn.h>
+
+static NSDictionary* decoder_spec(BOOL software){
+ if(!software)return nil;
+ // Resolve the real VideoToolbox export at runtime: SDKs differ in
+ // availability. Never report software selection if the key is absent.
+ const CFStringRef* key=dlsym(RTLD_DEFAULT,"kVTVideoDecoderSpecification_EnableHardwareAcceleratedVideoDecoder");
+ if(!key||!*key)return nil;
+ return @{(__bridge NSString*)*key:@NO};
+}
+static void report_decoder(VTDecompressionSessionRef s){
+ const CFStringRef* key=dlsym(RTLD_DEFAULT,"kVTDecompressionPropertyKey_UsingHardwareAcceleratedVideoDecoder");
+ if(!key||!*key){puts("Decoder hardware mode unknown");return;}
+ CFTypeRef value=NULL;
+ OSStatus err=VTSessionCopyProperty(s,*key,kCFAllocatorDefault,&value);
+ if(!err&&value&&CFGetTypeID(value)==CFBooleanGetTypeID())
+   printf("Decoder hardware accelerated=%d\n",CFBooleanGetValue(value));
+ else printf("Decoder hardware mode unavailable status=%d\n",(int)err);
+ if(value)CFRelease(value);
+}
+
 static unsigned frames,distinct;
 static uint64_t previous;
 static OSStatus failure;
@@ -26,11 +47,15 @@ static void decoded(void* ref,void* source,OSStatus status,VTDecodeInfoFlags fla
 static uint32_t word(const uint8_t* p){return (uint32_t)p[0]<<24|(uint32_t)p[1]<<16|(uint32_t)p[2]<<8|p[3];}
 int main(int argc,char** argv){@autoreleasepool{
  setvbuf(stdout,NULL,_IONBF,0);
- if(argc==3&&!strcmp(argv[2],"boot")) {
+ BOOL software=argc==3&&!strcmp(argv[2],"software");
+ if(argc==3&&(!strcmp(argv[2],"boot")||software)) {
   // Codec services are demand-launched; do not make decoding depend on SpringBoard.
   // The actual service lookup and decoded frame checks remain mandatory.
   puts("booted guest media probe starting");
  }else if(argc!=2)return 2;
+ NSDictionary* spec=decoder_spec(software);
+ if(software&&!spec){puts("Software decoder specification is unavailable");return 1;}
+ printf("Decoder selection: %s\n",software?"software requested":"native default");
  NSError* fileError=nil;
  NSData* file=[NSData dataWithContentsOfFile:[NSString stringWithUTF8String:argv[1]] options:0 error:&fileError];
  printf("Raw fixture %s bytes=%zu\n",argv[1],(size_t)file.length);
@@ -50,9 +75,9 @@ int main(int argc,char** argv){@autoreleasepool{
  NSDictionary* attrs=@{(__bridge NSString*)kCVPixelBufferPixelFormatTypeKey:@(kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange)};
  VTDecompressionOutputCallbackRecord cb={decoded,NULL};
  puts("Creating VideoToolbox session");
- err=VTDecompressionSessionCreate(NULL,fmt,NULL,(__bridge CFDictionaryRef)attrs,&cb,&session);
+ err=VTDecompressionSessionCreate(NULL,fmt,(__bridge CFDictionaryRef)spec,(__bridge CFDictionaryRef)attrs,&cb,&session);
  if(err||!session){printf("VT create status %d\n",(int)err);CFRelease(fmt);return 1;}
- puts("VideoToolbox session created");
+ puts("VideoToolbox session created");report_decoder(session);
  for(size_t i=0;i<count&&i<72;i++){
   if(i==0)puts("Submitting first compressed access unit");
   if(left<4){failure=-3;break;}

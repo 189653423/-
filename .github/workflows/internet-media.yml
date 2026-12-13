@@ -50,6 +50,7 @@ jobs:
           codesign -fs - --entitlements guest/installer/entitlements.plist build/guest/launchprobe
           xcrun --sdk iphoneos clang -arch arm64e -miphoneos-version-min=16.0 -O1 -fobjc-arc -framework Foundation -framework AVFoundation -framework VideoToolbox -framework CoreMedia -framework CoreVideo "$GITHUB_WORKSPACE/media-lab/decodeprobe.m" -o build/guest/decodeprobe
           xcrun --sdk iphoneos clang -arch arm64e -miphoneos-version-min=16.0 -O1 -fobjc-arc -framework Foundation -framework VideoToolbox -framework CoreMedia -framework CoreVideo "$GITHUB_WORKSPACE/media-lab/rawdecode.m" -o build/guest/rawdecode
+          xcrun --sdk iphoneos clang -arch arm64e -miphoneos-version-min=16.0 -O1 -Wall -Wextra "$GITHUB_WORKSPACE/media-lab/media_sequence.c" -o build/guest/media-sequence
           scripts/build-dns.sh
           python3 "$GITHUB_WORKSPACE/media-lab/instrument_installer.py" guest/installer/idroid-installd.m
           scripts/build-installer.sh
@@ -108,7 +109,7 @@ jobs:
           test "$(df --output=avail -BG "$IDROID_LOCAL_DIR" | tail -1 | tr -dc 0-9)" -ge 40
           mkdir -p build/guest
           tar -xf "$RUNNER_TEMP/media-artifact/media-guest.tar" -C build/guest
-          chmod 755 build/android/ikernel build/guest/jsprobe build/guest/launchprobe build/guest/idroid-dns build/guest/idroid-installd build/guest/decodeprobe build/guest/rawdecode
+          chmod 755 build/android/ikernel build/guest/jsprobe build/guest/launchprobe build/guest/idroid-dns build/guest/idroid-installd build/guest/decodeprobe build/guest/rawdecode build/guest/media-sequence
           scripts/build-fwprep.sh host
           curl -fsSL --retry 5 --retry-all-errors -C - -o "$IDROID_LOCAL_DIR/fw.ipsw" "$IPSW_URL"
           build/host/fwprep install -local-ipsw -firmware "$IDROID_LOCAL_DIR/firmware" -root "$IDROID_LOCAL_DIR/root" -ikernel "$PWD/build/android/ikernel" < "$IDROID_LOCAL_DIR/fw.ipsw" 2>&1 | grep -v '^progress ' | tail -60
@@ -166,7 +167,7 @@ jobs:
           root="$IDROID_LOCAL_DIR/root"
           mkdir -p "$root/usr/libexec" "$root/usr/local/bin" "$root/Applications"
           cp build/guest/idroid-dns build/guest/idroid-installd "$root/usr/libexec/"
-          cp build/guest/launchprobe build/guest/decodeprobe build/guest/rawdecode "$root/usr/local/bin/"
+          cp build/guest/launchprobe build/guest/decodeprobe build/guest/rawdecode build/guest/media-sequence "$root/usr/local/bin/"
           mkdir -p "$root/Library/Audio/Plug-Ins/HAL"
           if [ -f build/guest/iDroidAudio.driver/iDroidAudio ]; then cp -a build/guest/iDroidAudio.driver "$root/Library/Audio/Plug-Ins/HAL/"; fi
           . scripts/device.sh
@@ -185,15 +186,35 @@ jobs:
           rm -f "$root/private/var/idroid/home-ready"
           python3 "$GITHUB_WORKSPACE/media-lab/stage_job.py" "$root/System/Library/xpc/launchd.plist"
           test -s "$root/System/Library/Caches/idroid/registry.bin"
-          "$IK" --root "$root" --local-dns --log missing,load --panel-port 27042 /sbin/launchd > "$RUNNER_TEMP/boot.log" 2>&1 &
+          "$IK" --root "$root" --local-dns --log missing,load,trap,enter,caller --only lsd,idroid-installd,videocodecd,decodeprobe,rawdecode --guest-env OS_ACTIVITY_DT_MODE=1 --panel-port 27042 /sbin/launchd > "$RUNNER_TEMP/boot.log" 2>&1 &
           boot=$!
           trap 'dkill; kill "$boot" "$(cat "$RUNNER_TEMP/server.pid")" 2>/dev/null || true' EXIT
+          # Collect real guest stacks during a stall, without touching unrelated host processes.
+          (
+            sleep 150
+            for name in lsd SpringBoard videocodecd idroid-installd; do
+              for pid in $(pgrep -x "$name" || true); do
+                if [ "$(readlink "/proc/$pid/exe" 2>/dev/null)" = "$IK" ]; then
+                  echo "dump $name host pid $pid"
+                  kill -30 "$pid" || true
+                  sleep 3
+                fi
+              done
+            done
+          ) > "$RUNNER_TEMP/thread-dump.log" 2>&1 &
+          sampler=$!
           status=0
           python3 "$GITHUB_WORKSPACE/media-lab/await_report.py" "$root" "$RUNNER_TEMP/web-report.json" || status=$?
-          for f in decode-boot raw-boot; do
+          kill "$sampler" 2>/dev/null || true
+          for f in decode-boot raw-boot media-sequence; do
             cp "$root/private/var/tmp/$f.log" "$RUNNER_TEMP/$f.log" 2>/dev/null || true
             grep -q '^done$' "$RUNNER_TEMP/$f.log" || status=1
           done
+          cp "$root/private/var/tmp/software-boot.log" "$RUNNER_TEMP/software-boot.log" 2>/dev/null || true
+          cache=$(find "$root" -name dyld_shared_cache_arm64e -print -quit)
+          if [ -n "$cache" ]; then
+            python3 "$GITHUB_WORKSPACE/media-lab/cache_report.py" "$cache" "$RUNNER_TEMP/boot.log" "$RUNNER_TEMP/raw.log" > "$RUNNER_TEMP/cache-report.log" 2>&1 || true
+          fi
           cp "$inbox/.results/web-probe" "$RUNNER_TEMP/install-receipt.log" 2>/dev/null || true
           cp "$root/private/var/idroid/home-ready" "$RUNNER_TEMP/home-ready.log" 2>/dev/null || true
           ps -eo pid,ppid,stat,args | grep -E "ikernel|launchprobe|GuestWebProbe" | tail -100 > "$RUNNER_TEMP/guest-processes.log" || true
@@ -222,6 +243,10 @@ jobs:
             ${{ runner.temp }}/raw-boot.log
             ${{ runner.temp }}/install-receipt.log
             ${{ runner.temp }}/home-ready.log
+            ${{ runner.temp }}/media-sequence.log
+            ${{ runner.temp }}/software-boot.log
+            ${{ runner.temp }}/cache-report.log
+            ${{ runner.temp }}/thread-dump.log
             ${{ runner.temp }}/installer-diagnostic.log
             ${{ runner.temp }}/launcher.log
             ${{ runner.temp }}/guest-processes.log
