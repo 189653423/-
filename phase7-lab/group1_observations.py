@@ -43,6 +43,16 @@ TEXT_EMPTY=(
     (0.37,0.502,0.01,0.003,"8vL38vL38vL38vL38vL38vL38vL38vL38vL38vL38vL38vL3vLzBvLzB6+vwwcHH8vL3vLzB8vL36+vwvLzB8vL38vL38vL38vL36+vwvLzB8vL38vL38vL38vL36+vw8vL3vLzB8vL38vL3"),
 )
 
+# Actual "LOADING" label from artifact 16752865120 (latest and local-destination).
+# The spinner animates; only the static three parts of the word are sampled.
+LOADING=(
+    (.45,.518,.005,.003,"////////////////////////////ioqO////////j4+T////////9fX1////////////ioqO////09PV////////////ioqO////mJicr6+y+Pj5ioqO////////////////////////////"),
+    (.50,.518,.005,.003,"////////////////////////////////////////lpaa////////////////////////ioqO////////////////////ioqOioqO////vb2/srK0ioqO////////////////////////////"),
+    (.55,.518,.005,.003,"////////////////////////////////vb2/////////ioqOioqO////vb2/////kZGV////////ioqOvb2/////paWp////////////ioqO////////ioqO////////////////////////"),
+)
+def files_loading(frame):
+    return max(patch_scores(frame,LOADING))<=9
+
 def _neutral_caret(data):
     # The blinking blue insertion caret is not a glyph. Ignore just blue
     # pixels in the field; do not normalize other colors or Browse anchors.
