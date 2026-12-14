@@ -142,7 +142,7 @@ jobs:
               python3 "$6" "$7" > "$7/receiver.log" 2>&1 &
               echo $! > "$7/receiver.pid"
               export IDROID_PANEL_BIND=127.0.0.1
-              exec "$4" --root "$5" --local-dns --log load,missing,trap,enter --only lockdownd,socket-identity-probe --panel-port 27042 /sbin/launchd
+              exec "$4" --root "$5" --local-dns --log load,missing,trap,enter --only lockdownd,socket-identity-probe,settings-probe,lsd,Preferences --panel-port 27042 /sbin/launchd
             '"'"' sh "$7" "$1" "$5" "$3" "$6" "$8" "$9"
           ' sh "$uid" "$gid" "$IK" "$soft" "$host_net" "$root" "$GITHUB_WORKSPACE/phase7-lab/offline_exec.py" "$GITHUB_WORKSPACE/phase7-lab/panel_capture.py" "$panel" > "$RUNNER_TEMP/settings-boot.log" 2>&1 &
           boot=$!
@@ -158,6 +158,7 @@ jobs:
           }
           trap 'stop_guest' EXIT
           found=0
+          terminal_at=0
           : > "$RUNNER_TEMP/settings-process.log"
           for i in $(seq 1 420); do
             if ! kill -0 "$boot" 2>/dev/null; then break; fi
@@ -165,12 +166,19 @@ jobs:
               exe=$(readlink "/proc/$pid/exe" 2>/dev/null || true)
               net=$(readlink "/proc/$pid/ns/net" 2>/dev/null || true)
               if [ "$exe" = "$IK" ] && [ -n "$net" ] && [ "$net" != "$host_net" ]; then
-                printf 'Preferences pid=%s guest-executable=1 guest-netns=1\n' "$pid" > "$RUNNER_TEMP/settings-process.log"
+                printf 'Preferences pid=%s guest-executable=1 guest-netns=1\n' "$pid" >> "$RUNNER_TEMP/settings-process.log"
+                if grep -qx 'settings-control-bundle-request=com.apple.Preferences' "$probe" 2>/dev/null && ! grep -q '^settings-route-request=' "$probe" 2>/dev/null; then
+                  printf 'Preferences pid=%s guest-executable=1 guest-netns=1 before-route=1\n' "$pid" >> "$RUNNER_TEMP/settings-process.log"
+                fi
                 found=1
               fi
             done
-            if [ "$found" = 1 ] && grep -qx 'settings-probe-finished' "$probe" 2>/dev/null; then break; fi
-            if grep -q '^settings-failed=' "$probe" 2>/dev/null; then break; fi
+            # Keep the actual display alive after rejection or completion.
+            # Do not mistake a finished URL RPC for a fully rendered scene.
+            if grep -Eq '^(settings-probe-finished|settings-failed=.*)$' "$probe" 2>/dev/null; then
+              if [ "$terminal_at" = 0 ]; then terminal_at=$i; fi
+              if [ "$((i-terminal_at))" -ge 60 ]; then break; fi
+            fi
             sleep 1
           done
           stop_guest
@@ -200,6 +208,7 @@ jobs:
           grep -qx 'phase7-home-marker=written' "$RUNNER_TEMP/home-notification.log" || status=1
           python3 "$GITHUB_WORKSPACE/phase7-lab/check_account_startup.py" "$RUNNER_TEMP/account-manifest.json" "$RUNNER_TEMP/settings-boot.log" "$RUNNER_TEMP/account-startup.log" | tee "$RUNNER_TEMP/account-results.json" || status=1
           python3 "$GITHUB_WORKSPACE/phase7-lab/check_settings.py" "$RUNNER_TEMP/settings-manifest.json" "$RUNNER_TEMP/settings-boot.log" "$RUNNER_TEMP/settings-probe.log" "$RUNNER_TEMP/settings-process.log" | tee "$RUNNER_TEMP/settings-results.json" || status=1
+          python3 -c 'import json,sys; assert json.load(open(sys.argv[1]))["normal_launch_observed"]' "$RUNNER_TEMP/settings-results.json" || status=1
           test "$status" = 0
       - uses: actions/upload-artifact@v4
         if: always()
