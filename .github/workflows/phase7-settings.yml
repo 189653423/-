@@ -2,7 +2,7 @@ name: Phase 7 original Settings offline route acceptance (no APK)
 on:
   push:
     branches: [stability-apple-services]
-    paths: ['phase7-lab/settings_probe.m', 'phase7-lab/stage_settings.py', 'phase7-lab/check_settings.py', 'phase7-lab/test_settings.py', 'phase7-lab/instrument_home.py', 'phase7-lab/panel_capture.py', 'phase7-lab/test_panel_capture.py', '.github/workflows/phase7-settings.yml']
+    paths: ['phase7-lab/settings_probe.m', 'phase7-lab/stage_settings.py', 'phase7-lab/check_settings.py', 'phase7-lab/test_settings.py', 'phase7-lab/instrument_home.py', 'phase7-lab/panel_capture.py', 'phase7-lab/test_panel_capture.py', 'phase7-lab/socket_identity_patch.py', 'phase7-lab/socket_identity_probe.c', '.github/workflows/phase7-settings.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -29,6 +29,7 @@ jobs:
           cd "$RUNNER_TEMP/idroid-src"
           export ANDROID_NDK="$ANDROID_HOME/ndk/$NDK_VERSION"
           if [ ! -d "$ANDROID_NDK" ]; then "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;$NDK_VERSION"; fi
+          python3 "$GITHUB_WORKSPACE/phase7-lab/socket_identity_patch.py" "$PWD"
           scripts/build.sh
       - uses: actions/upload-artifact@v4
         with:
@@ -48,6 +49,7 @@ jobs:
           mkdir -p build/guest
           xcrun --sdk iphoneos clang -arch arm64e -miphoneos-version-min=16.0 -O1 -fobjc-arc -Wall -Wextra -framework Foundation -framework CoreServices "$GITHUB_WORKSPACE/phase7-lab/settings_probe.m" -o build/guest/settings-probe
           xcrun --sdk iphoneos clang -arch arm64e -miphoneos-version-min=16.0 -O1 -fobjc-arc -framework Foundation "$GITHUB_WORKSPACE/phase7-lab/account_startup.m" -o build/guest/account-startup
+          xcrun --sdk iphoneos clang -arch arm64e -miphoneos-version-min=16.0 -O1 -Wall -Wextra "$GITHUB_WORKSPACE/phase7-lab/socket_identity_probe.c" -o build/guest/socket-identity-probe
           scripts/build-dns.sh
           python3 "$GITHUB_WORKSPACE/phase7-lab/instrument_home.py" "$PWD"
           scripts/build-installer.sh
@@ -116,10 +118,14 @@ jobs:
           build/host/fwprep job -root "$root"
           install -D -m 0755 build/guest/account-startup "$root/usr/local/bin/account-startup"
           install -D -m 0755 build/guest/settings-probe "$root/usr/local/bin/settings-probe"
+          install -D -m 0755 build/guest/socket-identity-probe "$root/usr/local/bin/socket-identity-probe"
+          timeout 25 "$IK" --root "$root" --local-dns --panel-port 0 /usr/local/bin/socket-identity-probe local > "$RUNNER_TEMP/socket-state.log" 2>&1 || true
+          cat "$RUNNER_TEMP/socket-state.log"
           (cd "$GITHUB_WORKSPACE/phase7-lab"; python3 -m unittest -v test_settings.py test_offline_exec.py test_panel_capture.py)
           python3 "$GITHUB_WORKSPACE/phase7-lab/stage_settings.py" "$root" --disposable-offline > "$RUNNER_TEMP/settings-manifest.json"
           cp "$root/usr/local/share/idroid-phase7/account-startup.json" "$RUNNER_TEMP/account-manifest.json"
           rm -f "$root/private/var/idroid/home-ready" "$root/private/var/idroid/home-ready.part" "$root/private/var/tmp/phase7-home.log" "$root/private/var/tmp/phase7-settings.log" "$root/private/var/tmp/phase7-account-startup.log"
+          rm -f "$root/private/var/tmp/phase7-socket-activation.log" "$root/private/var/tmp/phase7-activation.sock"
           probe="$root/private/var/tmp/phase7-settings.log"
           uid=$(id -u); gid=$(id -g); soft=$(ulimit -Sn); host_net=$(readlink /proc/self/ns/net)
           panel="$RUNNER_TEMP/settings-panel"
@@ -135,7 +141,7 @@ jobs:
               python3 "$6" "$7" > "$7/receiver.log" 2>&1 &
               echo $! > "$7/receiver.pid"
               export IDROID_PANEL_BIND=127.0.0.1
-              exec "$4" --root "$5" --local-dns --log load,missing --only Preferences,settings-probe,SpringBoard,lsd,installd,accountsd,notifyd --panel-port 27042 /sbin/launchd
+              exec "$4" --root "$5" --local-dns --log load,missing,trap,enter --only lockdownd,socket-identity-probe --panel-port 27042 /sbin/launchd
             '"'"' sh "$7" "$1" "$5" "$3" "$6" "$8" "$9"
           ' sh "$uid" "$gid" "$IK" "$soft" "$host_net" "$root" "$GITHUB_WORKSPACE/phase7-lab/offline_exec.py" "$GITHUB_WORKSPACE/phase7-lab/panel_capture.py" "$panel" > "$RUNNER_TEMP/settings-boot.log" 2>&1 &
           boot=$!
@@ -171,6 +177,12 @@ jobs:
           if [ -f "$probe" ]; then cp "$probe" "$RUNNER_TEMP/settings-probe.log"; cat "$RUNNER_TEMP/settings-probe.log"; fi
           if [ -f "$root/private/var/tmp/phase7-account-startup.log" ]; then cp "$root/private/var/tmp/phase7-account-startup.log" "$RUNNER_TEMP/account-startup.log"; fi
           status=0
+          if [ -f "$root/private/var/tmp/phase7-socket-activation.log" ]; then
+            cp "$root/private/var/tmp/phase7-socket-activation.log" "$RUNNER_TEMP/socket-activation.log"
+            cat "$RUNNER_TEMP/socket-activation.log"
+          fi
+          grep -qx 'socket-state=pass' "$RUNNER_TEMP/socket-state.log" || status=1
+          grep -qx 'activation=pass' "$RUNNER_TEMP/socket-activation.log" || status=1
           if [ -f "$root/private/var/tmp/phase7-home.log" ]; then
             cp "$root/private/var/tmp/phase7-home.log" "$RUNNER_TEMP/home-notification.log"
             cat "$RUNNER_TEMP/home-notification.log"
@@ -194,6 +206,8 @@ jobs:
             ${{ runner.temp }}/settings-panel/*.png
             ${{ runner.temp }}/settings-panel/panel.json
             ${{ runner.temp }}/settings-panel/receiver.log
+            ${{ runner.temp }}/socket-state.log
+            ${{ runner.temp }}/socket-activation.log
             ${{ runner.temp }}/home-notification.log
             ${{ runner.temp }}/settings-manifest.json
             ${{ runner.temp }}/settings-boot.log
