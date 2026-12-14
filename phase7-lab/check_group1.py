@@ -4,7 +4,7 @@ import hashlib,json,re,struct,sys,zlib
 from pathlib import Path
 from check_local_services import check as check_local
 from group1_panel import (SIZE,CONTACTS,FILES_ERROR,RECENTS,TUTORIAL,
-                         match,field_pixels,difference,keyboard_grid)
+                         match,field_pixels,difference,observed_keyboard,ERROR_BACK,score)
 from panel_service_keyboard import matches_form,form_scores
 
 def read_frame(directory,name):
@@ -55,7 +55,8 @@ def check(directory,target,app_path,pid,post):
         report,_=read_frame(p,"provider-trigger")
         add("provider-observed-before-request",report["pid"]==int(pid))
         add("provider-native-exec","exec /usr/local/bin/group1-native: dyld " in boot)
-        add("provider-real-bootstrap",bool(re.search(r"^group1-provider-lookup-valid=[1-9][0-9]*/[1-9][0-9]*$",native,re.M)))
+        expected=len(manifest["daemons"]["fileproviderd"]["mach_services"])
+        add("provider-real-bootstrap",expected>0 and native.count(f"group1-provider-lookup-valid={expected}/{expected}")==1)
         add("provider-callback",len(re.findall(r"^group1-provider-callback=1 domain=none code=0 count=[0-9]+$",native,re.M))==1)
         add("provider-finished",native.count("group1-provider-finished=1")==1)
         scope="caller-owned domain enumeration only; not global iCloud or authenticated provider"
@@ -70,7 +71,7 @@ def check(directory,target,app_path,pid,post):
             a,aframe=read_frame(p,"typed-a")
             abc,bframe=read_frame(p,"typed-abc")
             add("actual-empty-form",matches_form(form_scores(*base[:2],base[3])) and not match(base,TUTORIAL))
-            add("actual-keycap-grid",keyboard_grid(sframe) is not None)
+            add("actual-native-keyboard-layout",observed_keyboard(sframe) is not None)
             add("same-input-pid",all(x["pid"]==int(pid) for x in (empty,soft,a,abc)))
             add("software-insertion",difference(field_pixels(base),field_pixels(aframe))>=1.2)
             add("hardware-insertion",difference(field_pixels(aframe),field_pixels(bframe))>=.3)
@@ -88,14 +89,22 @@ def check(directory,target,app_path,pid,post):
                 add("actual-contacts-empty-list",match(terminal,CONTACTS))
                 scope="native Contacts stable empty-list UI and authorization-status API; no contacts data access"
             else:
-                recents,rframe=read_frame(p,"files-recents")
                 browse,_=read_frame(p,"files-browse")
                 loc,lframe=read_frame(p,"local-location-tap")
-                add("actual-recents",match(rframe,RECENTS) and min(recents["footer_dark_counts"])>=16)
+                if (p/"files-error-back.json").is_file():
+                    back,bframe=read_frame(p,"files-error-back")
+                    add("actual-parent-navigation",back["pid"]==int(pid) and match(bframe,FILES_ERROR) and score(bframe,ERROR_BACK,.004,.004)<=12)
+                else:
+                    recents,rframe=read_frame(p,"files-recents")
+                    add("actual-parent-navigation",match(rframe,RECENTS) and min(recents["footer_dark_counts"])>=16)
                 add("actual-local-location-label",loc["label"]=="On My iPhone")
                 add("changed-local-screen",terminal[-1]!=lframe[-1] and not match(terminal,RECENTS) and not match(terminal,FILES_ERROR))
                 scope="native Files local-location navigation candidate plus local Foundation CRUD; inspect final screenshot; no cloud sync or GUI CRUD proof"
-    return {"target":target,"passed":all(assertions.values()),"assertions":assertions,"scope":scope}
+    result={"target":target,"passed":all(assertions.values()),"assertions":assertions,"scope":scope}
+    if target=="provider":
+        result["unregistered_caller_rejected"]=native.count("group1-provider-unregistered-caller=1")==1
+        result["actual_callback_received"]=len(re.findall(r"^group1-provider-callback=1 domain=.* code=-?[0-9]+ count=-?[0-9]+$",native,re.M))==1
+    return result
 
 if __name__=="__main__":
     try:out=check(Path(sys.argv[1]),sys.argv[2],sys.argv[3],sys.argv[4],sys.argv[5])
