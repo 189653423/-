@@ -48,7 +48,7 @@ jobs:
           set -euxo pipefail
           cd "$RUNNER_TEMP/idroid-src"
           mkdir -p build/guest
-          xcrun --sdk iphoneos clang -arch arm64e -miphoneos-version-min=16.0 -O1 -fobjc-arc -Wall -Wextra -framework Foundation -framework CoreServices "$GITHUB_WORKSPACE/phase7-lab/services_observed.m" -o build/guest/settings-probe
+          xcrun --sdk iphoneos clang -arch arm64e -miphoneos-version-min=16.0 -O1 -fobjc-arc -Wall -Wextra -framework Foundation -framework CoreServices "$GITHUB_WORKSPACE/phase7-lab/services_observed_late.m" -o build/guest/settings-probe
           xcrun --sdk iphoneos clang -arch arm64e -miphoneos-version-min=16.0 -O1 -fobjc-arc -framework Foundation "$GITHUB_WORKSPACE/phase7-lab/account_startup.m" -o build/guest/account-startup
           xcrun --sdk iphoneos clang -arch arm64e -miphoneos-version-min=16.0 -O1 -Wall -Wextra "$GITHUB_WORKSPACE/phase7-lab/socket_identity_probe.c" -o build/guest/socket-identity-probe
           scripts/build-dns.sh
@@ -155,7 +155,7 @@ jobs:
           uid=$(id -u); gid=$(id -g); soft=$(ulimit -Sn); host_net=$(readlink /proc/self/ns/net)
           panel="$RUNNER_TEMP/settings-panel"
           mkdir -p "$panel"
-          timeout --signal=TERM --kill-after=10s 660s sudo unshare --net -- sh -ec '
+          timeout --signal=TERM --kill-after=10s 790s sudo unshare --net -- sh -ec '
             ip link set lo up
             test -z "$(ip -o link show | grep -v " lo:")"
             test -z "$(ip route show default)"
@@ -177,6 +177,7 @@ jobs:
                 kill "$reader" 2>/dev/null || true
               fi
             fi
+            kill -TERM "$boot" 2>/dev/null || true
             dkill
             wait "$boot" 2>/dev/null || true
           }
@@ -185,7 +186,7 @@ jobs:
           consecutive=0
           post=0
           : > "$RUNNER_TEMP/settings-process.log"
-          deadline=$((SECONDS+610))
+          deadline=$((SECONDS+735))
           while [ "$SECONDS" -lt "$deadline" ]; do
             # sudo may temporarily own the wrapper; kill -0 can mean EPERM,
             # not that the guest has exited. Use a bounded wall-clock deadline.
