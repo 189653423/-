@@ -298,9 +298,12 @@ class Journey:
             return
         if not pid or on_home:
             self.route_stable.update(now,None,False,3)
+            self.loading_stable.update(now,None,False,120)
             return
         if self.pid is None:self.pid=pid
-        if pid!=self.pid or elapsed<5:return
+        if pid!=self.pid or elapsed<5:
+            self.loading_stable.update(now,None,False,120)
+            return
         if self.target=="contacts":
             if match(frame,CONTACTS):
                 self.confirm+=1
@@ -317,7 +320,9 @@ class Journey:
                 self.before=digest;self.advance("local-location")
                 return
         if match(frame,FILES_ERROR):
-            if self.phase=="local-location":self.route_stable.update(now,None,False,10)
+            if self.phase=="local-location":
+                self.route_stable.update(now,None,False,10)
+                self.loading_stable.update(now,None,False,120)
             if self.phase=="app-root" and not self.error_retried:
                 self.error_retried=True
                 tap(sock,self.d,"files-retry",frame,(.50,.626),scores=scores(frame,FILES_ERROR))
