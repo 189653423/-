@@ -85,6 +85,16 @@ while [ "$SECONDS" -lt "$deadline" ]; do
     if [ -f "$mark" ]; then recorded=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["pid"])' "$mark" 2>/dev/null || true); fi
     if [ "$recorded" = "$current" ]; then post=$((post+1)); else post=0; fi
     printf '%s pid=%s guest-executable=1 guest-netns=1 consecutive=%s post=%s\n' "$app_process" "$current" "$consecutive" "$post" >> "$RUNNER_TEMP/group1-process.log"
+    # Small, read-only host process samples, no ptrace or guest data.
+    # Preserve CPU ticks, scheduling wait, start time and main-thread wait
+    # channel for the target; useful even if RunningBoard later kills it.
+    if [ "$((consecutive % 5))" -eq 1 ]; then
+      {
+        printf 'elapsed=%s target=%s pid=%s\n' "$SECONDS" "$app_process" "$current"
+        cat "/proc/$current/stat" "/proc/$current/schedstat" "/proc/$current/wchan" 2>/dev/null || true
+        printf '\n'
+      } >> "$RUNNER_TEMP/group1-host-samples.log"
+    fi
   else
     live_pid=""; consecutive=0; post=0; rm -f "$panel/settings-stable.json"
   fi
@@ -95,6 +105,10 @@ while [ "$SECONDS" -lt "$deadline" ]; do
       if grep -qx 'local-finished=1' "$root/private/var/tmp/phase7-local-$SERVICE_TARGET.log" 2>/dev/null; then observed=1; break; fi
     else observed=1; break
     fi
+  fi
+  if [ -f "$panel/local-loading-timeout.json" ]; then
+    echo "group1-persistent-local-loading"
+    break
   fi
   if [ -f "$panel/local-destination-labels.json" ] && python3 -c 'import json,sys; sys.exit(0 if not json.load(open(sys.argv[1]))["passed"] else 1)' "$panel/local-destination-labels.json"; then
     echo "group1-local-destination-unverified"
