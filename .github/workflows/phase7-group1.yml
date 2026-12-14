@@ -37,6 +37,7 @@ jobs:
           python3 "$GITHUB_WORKSPACE/phase7-lab/fileport_relay_patch.py" "$PWD"
           python3 "$GITHUB_WORKSPACE/phase7-lab/fileport_capability_patch.py" "$PWD"
           python3 "$GITHUB_WORKSPACE/phase7-lab/group1_ipc_log_patch.py" "$PWD"
+          python3 "$GITHUB_WORKSPACE/phase7-lab/group1_surface_log_patch.py" "$PWD"
   kernel:
     needs: preflight
     runs-on: ubuntu-24.04
@@ -58,6 +59,7 @@ jobs:
           python3 "$GITHUB_WORKSPACE/phase7-lab/fileport_relay_patch.py" "$PWD"
           python3 "$GITHUB_WORKSPACE/phase7-lab/fileport_capability_patch.py" "$PWD"
           python3 "$GITHUB_WORKSPACE/phase7-lab/group1_ipc_log_patch.py" "$PWD"
+          python3 "$GITHUB_WORKSPACE/phase7-lab/group1_surface_log_patch.py" "$PWD"
           scripts/build.sh
       - uses: actions/upload-artifact@v4
         with:
