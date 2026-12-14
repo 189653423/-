@@ -36,4 +36,45 @@ class ObservationsTests(unittest.TestCase):
         self.assertFalse(s.update(38,None,False,3))
         self.assertFalse(s.update(39,124,True,3))
         self.assertTrue(s.update(42,124,True,3))
+class JourneyReplayTests(unittest.TestCase):
+    def test_late_browse_drives_one_guarded_tap(self):
+        import group1_panel as panel
+        from pathlib import Path
+        from unittest.mock import patch,Mock
+        j=panel.Journey(Path("/unused"),Path("/unused"),"files")
+        j.phase="browse";j.since=0;j.pid=123
+        old=fixture(());known=fixture(BROWSE);sock=Mock()
+        with patch.object(panel,"fresh_live",return_value={"pid":123}), patch.object(panel,"stable_pid",return_value=123), patch.object(panel,"home_scores",return_value=[100]*3), patch.object(panel,"matches_home",return_value=False), patch.object(panel,"tap") as tap, patch.object(panel,"verify_destination_once") as verify, patch.object(panel.time,"monotonic") as clock:
+            # Early blank/error frames are not terminal failures and never OCR.
+            for t in (12,30,50):
+                clock.return_value=t;j.update(sock,old)
+            tap.assert_not_called();verify.assert_not_called()
+            self.assertEqual(j.phase,"browse")
+            clock.return_value=60;j.update(sock,known);tap.assert_not_called()
+            clock.return_value=62;j.update(sock,known);tap.assert_not_called()
+            # A transient invalid frame resets the stable observation.
+            clock.return_value=63;j.update(sock,old)
+            clock.return_value=70;j.update(sock,known);tap.assert_not_called()
+            clock.return_value=73;j.update(sock,known)
+            tap.assert_called_once()
+            self.assertEqual(tap.call_args.args[2],"local-location-tap")
+            self.assertEqual(tap.call_args.args[4],(.36,.328))
+            self.assertEqual(j.phase,"local-location")
+            # No positive acceptance on a blank/unknown destination.
+            clock.return_value=110;j.update(sock,old)
+            verify.assert_not_called();self.assertFalse(j.done)
+    def test_exact_input_does_not_accept_random_pixel_change(self):
+        import group1_panel as panel
+        from pathlib import Path
+        from unittest.mock import patch,Mock
+        j=panel.Journey(Path("/unused"),Path("/unused"),"account-keyboard")
+        j.phase="typed-a";j.since=0;j.pid=123;j.baseline=panel.field_pixels(fixture(TEXT_EMPTY))
+        sock=Mock();wrong=fixture(TEXT_ABC);right=fixture(TEXT_A)
+        with patch.object(panel,"fresh_live",return_value={"pid":123}),patch.object(panel,"stable_pid",return_value=123),patch.object(panel,"home_scores",return_value=[100]*3),patch.object(panel,"matches_home",return_value=False),patch.object(panel,"settings_scores",return_value=[100]*4),patch.object(panel,"save"),patch.object(panel,"key") as key,patch.object(panel.time,"monotonic",return_value=10):
+            j.update(sock,wrong);key.assert_not_called()
+            self.assertEqual(j.phase,"typed-a")
+            j.update(sock,right)
+            self.assertEqual([x.args[1] for x in key.call_args_list],[5,6])
+            self.assertEqual(j.phase,"typed-abc")
+
 if __name__=="__main__":unittest.main()
