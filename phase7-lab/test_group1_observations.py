@@ -83,6 +83,27 @@ class JourneyReplayTests(unittest.TestCase):
             self.assertEqual(j.phase,"local-loading-timeout")
             self.assertEqual(save.call_args.args[1],"local-loading-timeout")
             verify.assert_not_called()
+    def test_individual_backspace_and_fallback_are_separate(self):
+        import group1_panel as panel
+        from pathlib import Path
+        from unittest.mock import patch,Mock
+        j=panel.Journey(Path("/unused"),Path("/unused"),"account-keyboard")
+        j.phase="delete-characters";j.since=0;j.pid=123;j.baseline=bytes([0,0,0])
+        sock=Mock();f=fixture(())
+        # Controlled observations test sequencing, not native input delivery.
+        cases=[(3,10,b"abc","abc"),(6,10,b"abc","abc"),
+               (16,11,b"abc","abc"),(20,12,b"ab ",None),
+               (23,12,b"ab ",None),(26,13,b"a  ","a"),
+               (29,13,b"a  ","a"),(32,14,b"   ","")]
+        with patch.object(panel,"fresh_live",return_value={"pid":123}), patch.object(panel,"stable_pid",return_value=123), patch.object(panel,"home_scores",return_value=[100]*3), patch.object(panel,"matches_home",return_value=False), patch.object(panel,"settings_scores",return_value=[100]*4), patch.object(panel,"glyph_scores",return_value=[0]*7), patch.object(panel,"save"), patch.object(panel,"tap") as tap, patch.object(panel,"key") as key, patch.object(panel,"typed_text") as typed, patch.object(panel,"deletion_pixels") as pixels, patch.object(panel.time,"monotonic") as clock:
+            for t,seq,field,state in cases:
+                clock.return_value=t;typed.return_value=state;pixels.return_value=field
+                j.update(sock,(f[0],f[1],seq,f[3],f[4]))
+                if t==6:self.assertEqual(key.call_count,1)
+            self.assertEqual(key.call_count,3)
+            tap.assert_called_once()
+            self.assertEqual(j.delete_modes,["touch","hid","hid"])
+            self.assertEqual(j.phase,"cleared")
     def test_exact_input_does_not_accept_random_pixel_change(self):
         import group1_panel as panel
         from pathlib import Path
