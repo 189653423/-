@@ -111,4 +111,19 @@ if __name__=="__main__":
     try:out=check(Path(sys.argv[1]),sys.argv[2],sys.argv[3],sys.argv[4],sys.argv[5])
     except (OSError,ValueError,KeyError,IndexError,zlib.error) as e:
         out={"target":sys.argv[2],"passed":False,"error":str(e)}
+        directory=Path(sys.argv[1])
+        try:
+            if (directory/"group1-panel/local-loading-timeout.json").is_file():
+                out["failure_stage"]="native-local-directory-still-loading"
+            elif sys.argv[2]=="account-keyboard":
+                boot=(directory/"group1-boot.log").read_text(errors="replace")
+                watchdogs=[line for line in boot.splitlines() if
+                    "watchdog transgression" in line and "com.apple.Preferences(" in line]
+                if watchdogs:
+                    out["failure_stage"]="native-settings-watchdog"
+                    out["watchdog_count"]=len(watchdogs)
+            if (directory/"group1-panel/latest.json").is_file():
+                out["last_panel_phase"]=json.loads((directory/"group1-panel/latest.json").read_text()).get("phase")
+        except (OSError,ValueError,TypeError):
+            pass
     print(json.dumps(out,indent=2,sort_keys=True));sys.exit(0 if out["passed"] else 1)
