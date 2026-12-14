@@ -39,8 +39,8 @@ def parse_destination(raw,w,h):
         y=(min(x[2] for x in words)+max(x[2]+x[3] for x in words))/2/h
         lines.append((label,y))
     title=any(label=="on my iphone" and .04<y<.24 for label,y in lines)
-    errors=any(any(x in label for x in ("content unavailable","try again","unknown error","could not be displayed")) for label,_ in lines)
-    listing=any(label in ("no items","no files","fitness") and .20<y<.90 for label,y in lines)
+    errors=any(any(x in label for x in ("content unavailable","try again","unknown error","could not be displayed","loading")) for label,_ in lines)
+    listing=any(label in ("no items","no files","fitness","on my iphone is empty") and .20<y<.90 for label,y in lines)
     return {"title":title,"listing":listing,"error":errors,"passed":title and listing and not errors,"lines":[[x,round(y,4)] for x,y in lines]}
 
 def provider_negative(native):
@@ -53,3 +53,14 @@ def provider_negative(native):
             and lines.count("group1-provider-finished=1")==0
             and sum(x.startswith("group1-provider-callback=") for x in lines)==1
             and not any(x.startswith("group1-failed=") for x in lines))
+
+def delete_observation(index,sequence,issued_sequence,typed,change):
+    """Observe a fresh character-deletion result; never send a batch blindly.
+
+    The intermediate 'ab' lacks a reference scanout, so its changed field
+    remains a candidate for visual review. The next 'a' and final empty
+    field must match independent native text references.
+    """
+    if sequence<=issued_sequence or not 0<=index<=2 or change<.3:
+        return False
+    return typed is None if index==0 else typed==("a" if index==1 else "")
