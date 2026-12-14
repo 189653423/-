@@ -55,6 +55,18 @@ def prepare(root):
         "StandardOutPath": "/private/var/tmp/phase7-settings.log",
         "StandardErrorPath": "/private/var/tmp/phase7-settings.log",
     }
+    activation_label = "dev.idroid.phase7.socket-activation"
+    if any(isinstance(j, dict) and j.get("Label") == activation_label for j in jobs.values()):
+        raise ValueError("duplicate socket activation probe")
+    jobs["/System/Library/LaunchDaemons/" + activation_label + ".plist"] = {
+        "Label": activation_label, "UserName": "mobile", "RunAtLoad": True,
+        "ProcessType": "Background",
+        "ProgramArguments": ["/usr/local/bin/socket-identity-probe", "activated"],
+        "StandardOutPath": "/private/var/tmp/phase7-socket-activation.log",
+        "StandardErrorPath": "/private/var/tmp/phase7-socket-activation.log",
+        "Sockets": {"Phase7Listener": {"SockPathName": "/private/var/tmp/phase7-activation.sock",
+                                        "SockType": "stream", "SockPathMode": 0o600}},
+    }
     write(root / CACHE, prepared)
     with binary.open("rb") as stream:
         if hashlib.file_digest(stream, "sha256").hexdigest() != sha:
