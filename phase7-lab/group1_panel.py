@@ -1,0 +1,307 @@
+#!/usr/bin/env python3
+"""Group 1 native touchscreen/keyboard and original app UI evidence.
+
+No credentials or submission. Known stock-screen patches from actual artifacts.
+One bounded OCR call is reserved for the previously unseen local Files location.
+"""
+import base64,csv,errno,hashlib,io,json,os,select,socket,stat,struct,subprocess,sys,time
+from pathlib import Path
+from panel_capture import record,png
+from panel_ui import atomic,home_scores,matches_home,SIZE,OFFSETS,TOUCH
+from panel_services import settings_scores,matches_settings,save_json
+from panel_service_keyboard import sheet_scores,matches_sheet,form_scores,matches_form,fresh_live,stable_pid
+
+KEY=0x594b4449
+# Actual original scanouts: QuickPath 16725804735, Contacts 16719219456,
+# Files error 16720717506, Files Recents 16722676750.
+TUTORIAL=(
+ (.5,.87,"////////////////////////////////////////////////////JiYmZGRk////////////AAAAWlpaAAAA////////AAAA////////////////////////////////////////////////"),
+ (.5,.943,"/v7+/v7+/v7+/v7+/v7+/v7+/Pz8/Pz8/Pz8/Pz8/Pz8/Pz8AIj/AIj/AIj/+/v73+37AIj/AIj/+vr6r9j8+vr63+37+vr6+Pj4+Pj4+Pj4+Pj4+Pj4+Pj49fX19fX19fX19fX19fX19fX1"),
+)
+CONTACTS=(
+ (.5,.082,"////////////////////////////////////////////////zMzM////AAAA////ZGRk////BgYGAAAAAAAAXl5e////////////////////////////////////////////////////////"),
+ (.5,.45,"ioqOioqOioqOioqOioqOioqOioqO////////////jY2RioqOioqO////////////////ioqOioqOioqOwMDCk5OWioqOioqOioqO////////////////ioqO////////////////////4+Pk"),
+ (.5,.518,"////////////////////////////////////////////////AAAAAAAA////AAAAAAAAPT09AAAA////////AAAAmZmZ////////////////////////////////////////////////////"),
+ (.5,.592,"////////////////////////////////////////////////AIj/////////////////////AIj/AIj/AIj/F5P/G5X/////////////////////////////////////////////////////"),
+)
+FILES_ERROR=(
+ (.5,.526,"////////////////////////////////////////////////AAAA////AAAAAAAAAAAA////AAAA////AAAAAAAA/////f39////////////////////////////////////////////////"),
+ (.5,.55,"AAAA////LS0tAAAA/////f39////////////////////////////////////////////////////ioqOioqOjIyQ6Ojp////////////////1dXW////ioqO////////////////////////"),
+ (.5,.626,"////////////////////////////////////////////////////////////////AIj/9Pn/////////////YbX/mM//9Pn/////////////////////////////////////////////////"),
+)
+RECENTS=(
+ (.18,.149,"////////////////////////////////////////////////////AAAAQkJCAAAA////AAAAAAAA////////////AAAAOzs7////AAAAAAAA////////AAAA////////////////////////"),
+ (.115,.145,"////////////////////////////////////////////////AAAA////////AAAA////////AAAA////AAAA////AAAA////AAAA////AAAA////AAAA////////////////////////////"),
+ (.27,.148,"////////////////////////////////////////////////////AAAAAAAAAAAAHx8fAAAAIiIiAAAA////////AAAA////////AAAA////////AAAA////////////////////////////"),
+)
+TARGETS=("account-keyboard","contacts","files","provider")
+def score(frame,patch):
+    w,h,_,pixels,_=frame
+    if (w,h)!=SIZE or len(pixels)!=w*h*4:return 999.0
+    x,y,b64=patch;expected=base64.b64decode(b64,validate=True)
+    if len(expected)!=108:raise ValueError("invalid template length")
+    sample=bytearray()
+    for dy in OFFSETS:
+        for dx in OFFSETS:
+            p=4*(round((y+dy*.0075)*h)*w+round((x+dx*.012)*w))
+            sample.extend(pixels[p:p+3])
+    return sum(abs(a-b) for a,b in zip(sample,expected))/108
+def scores(frame,patches):return [score(frame,p) for p in patches]
+def match(frame,patches,threshold=12):return max(scores(frame,patches))<=threshold
+
+def key_packet(usage,down):
+    if not isinstance(usage,int) or not 4<=usage<=0x2a or down not in (0,1):raise ValueError("invalid key")
+    return struct.pack("<5I",KEY,7,usage,down,0)
+def key(sock,usage):
+    sock.sendall(key_packet(usage,1));time.sleep(.08);sock.sendall(key_packet(usage,0));time.sleep(.15)
+def send_fifo(path):
+    try:fd=os.open(path,os.O_WRONLY|os.O_NONBLOCK|os.O_NOFOLLOW)
+    except OSError as e:
+        if e.errno in (errno.ENXIO,errno.ENOENT,errno.EAGAIN):return False
+        raise
+    try:
+        if not stat.S_ISFIFO(os.fstat(fd).st_mode):raise ValueError("not a FIFO")
+        return os.write(fd,b"GO\n")==3
+    finally:os.close(fd)
+def field_pixels(frame):
+    # Same field in actual original 1170x2532 manual form; omit leading
+    # caret area. Positive insertion must change placeholder pixels broadly.
+    w,h,_,p,_=frame
+    return bytes(p[4*(y*w+x)+k] for y in range(round(.485*h),round(.522*h),3)
+                 for x in range(round(.15*w),round(.76*w),3) for k in range(3))
+def difference(a,b):
+    if not a or len(a)!=len(b):return 999.0
+    return sum(abs(x-y) for x,y in zip(a,b))/len(a)
+
+def bright_runs(frame,y):
+    # White keycap backgrounds with contrasting separators in a fresh light
+    # English keyboard. Infer key centers from observed pixels, not blind taps.
+    w,h,_,p,_=frame;step=4;out=[];start=None
+    for x in range(round(.015*w),round(.985*w),step):
+        i=4*(y*w+x);rgb=p[i:i+3];white=min(rgb)>=240 and max(rgb)-min(rgb)<=13
+        if white and start is None:start=x
+        if not white and start is not None:
+            if .055*w<=x-start<=.115*w:out.append((start+x)/2)
+            start=None
+    if start is not None:
+        x=round(.985*w)
+        if .055*w<=x-start<=.115*w:out.append((start+x)/2)
+    return out
+def keyboard_grid(frame):
+    w,h,_,_,_=frame
+    if (w,h)!=SIZE:return None
+    rows={9:[],10:[]}
+    for y in range(round(.64*h),round(.95*h),8):
+        r=bright_runs(frame,y)
+        if len(r) not in rows:continue
+        gaps=[(b-a)/w for a,b in zip(r,r[1:])]
+        if all(.075<=g<=.115 for g in gaps):
+            rows[len(r)].append((y,r))
+    bands=[]
+    for n,lines in rows.items():
+        current=[]
+        for item in lines:
+            if current and item[0]-current[-1][0]>16:
+                if len(current)>=3:bands.append((n,current[len(current)//2]))
+                current=[]
+            current.append(item)
+        if len(current)>=3:bands.append((n,current[len(current)//2]))
+    candidates=[]
+    for n,(y,top) in bands:
+        if n!=10:continue
+        for m,(z,mid) in bands:
+            if m!=9 or not .025*h<=z-y<=.085*h:continue
+            if all(abs(mid[i]-(top[i]+top[i+1])/2)<.024*w for i in range(9)):
+                candidates.append((mid[0]/w,z/h))
+    return candidates[0] if len(candidates)==1 else None
+
+def footer_columns(frame):
+    # Do not mistake the historical single incomplete Recents blob for
+    # three rendered tab controls. Require separated dark marks in all thirds.
+    w,h,_,p,_=frame
+    counts=[]
+    for lo,hi in ((.09,.36),(.38,.62),(.64,.91)):
+        n=0
+        for y in range(round(.90*h),round(.975*h),5):
+            for x in range(round(lo*w),round(hi*w),5):
+                rgb=p[4*(y*w+x):4*(y*w+x)+3]
+                if max(rgb)<155:n+=1
+        counts.append(n)
+    return counts
+
+def local_location_once(frame):
+    # No cross-app accessibility privilege or reference for this not-yet-seen
+    # screen. One local OCR invocation, only on the synthetic Files Browse view.
+    w,h,_,pixels,_=frame
+    raw=subprocess.run(["tesseract","stdin","stdout","-l","eng","--psm","11","tsv"],
+        input=png(w,h,pixels),stdout=subprocess.PIPE,stderr=subprocess.PIPE,check=True,timeout=15).stdout
+    groups={}
+    for row in csv.DictReader(io.StringIO(raw.decode(errors="replace")),delimiter="\t"):
+        if row.get("level")!="5" or not row.get("text","").strip():continue
+        try:
+            if float(row["conf"])<65:continue
+            key=tuple(row[k] for k in ("block_num","par_num","line_num"))
+            groups.setdefault(key,[]).append((row["text"],int(row["left"]),int(row["top"]),int(row["width"]),int(row["height"])))
+        except (ValueError,KeyError):continue
+    hits=[]
+    for words in groups.values():
+        for i in range(len(words)-2):
+            seq=words[i:i+3]
+            if " ".join(x[0] for x in seq).casefold()!="on my iphone":continue
+            x=(min(t[1] for t in seq)+max(t[1]+t[3] for t in seq))/2/w
+            y=(min(t[2] for t in seq)+max(t[2]+t[4] for t in seq))/2/h
+            if .05<x<.9 and .18<y<.85:hits.append((x,y))
+    return hits[0] if len(hits)==1 else None
+
+def save(directory,name,frame,**extra):
+    w,h,seq,p,digest=frame
+    atomic(directory/(name+".png"),png(w,h,p))
+    save_json(directory/(name+".json"),dict(sequence=seq,frame_sha256=digest,width=w,height=h,**extra))
+def tap(sock,directory,name,frame,xy,**extra):
+    x,y=xy
+    if not (0<x<1 and 0<y<1):raise ValueError("invalid touch")
+    save(directory,name,frame,x=x,y=y,**extra)
+    sock.sendall(struct.pack("<IIIff",TOUCH,0,0,x,y));time.sleep(.12)
+    sock.sendall(struct.pack("<IIIff",TOUCH,0,2,x,y))
+
+class Journey:
+    def __init__(self,directory,root,target):
+        self.d=directory;self.target=target;self.ready=root/"private/var/idroid/home-ready"
+        self.fifo=root/"private/var/tmp/phase7-group1-launch.fifo"
+        self.phase="home";self.since=time.monotonic();self.pid=None;self.attempts=0
+        self.observed=False;self.baseline=None;self.before=None;self.last=None;self.confirm=0
+        self.error_retried=False;self.ocr_used=False;self.done=False
+    def advance(self,phase):
+        self.phase=phase;self.since=time.monotonic();self.confirm=0
+        print("group1-phase",phase,flush=True)
+    def finish(self,frame,**extra):
+        save(self.d,"terminal",frame,target=self.target,pid=self.pid,**extra)
+        self.done=True;self.advance("done")
+    def update(self,sock,frame):
+        w,h,_,p,digest=frame
+        if (w,h)!=SIZE or self.done:return
+        now=time.monotonic();elapsed=now-self.since
+        home=home_scores(w,h,p);on_home=matches_home(home)
+        live=fresh_live(self.d);pid=stable_pid(self.d)
+        if live and live.get("pid"):self.observed=True
+        if self.target=="provider":
+            if self.phase=="home" and self.ready.is_file() and pid and send_fifo(self.fifo):
+                self.pid=pid;save(self.d,"provider-trigger",frame,pid=pid);self.advance("provider-running")
+            return
+        if self.phase=="home":
+            if not (self.ready.is_file() and on_home and live is not None and not live.get("pid")):
+                self.since=now;return
+            if elapsed<5:return
+            if self.target=="account-keyboard":
+                self.attempts=1;tap(sock,self.d,"settings-tap-1",frame,(.619,.695),scores=home)
+                self.advance("settings-root")
+            elif send_fifo(self.fifo):
+                save(self.d,"launch-trigger",frame,home_scores=home);self.advance("app-root")
+            return
+        if self.target=="account-keyboard":
+            root=settings_scores(w,h,p)
+            if self.phase=="settings-root":
+                if pid and matches_settings(root):
+                    self.pid=pid;tap(sock,self.d,"account-tap",frame,(.50,.245),scores=root,pid=pid)
+                    self.advance("account-sheet")
+                elif not self.observed and self.attempts==1 and live is not None and not live.get("pid") and on_home and elapsed>=75:
+                    self.attempts=2;tap(sock,self.d,"settings-tap-2",frame,(.619,.695),scores=home);self.since=now
+                return
+            if not pid or pid!=self.pid or elapsed<3:return
+            if self.phase=="account-sheet":
+                s=sheet_scores(w,h,p)
+                if matches_sheet(s):tap(sock,self.d,"manual-tap",frame,(.50,.79),scores=s,pid=pid);self.advance("manual-form")
+            elif self.phase=="manual-form":
+                s=form_scores(w,h,p)
+                if matches_form(s):tap(sock,self.d,"focus-tap",frame,(.50,.502),scores=s,pid=pid);self.advance("tutorial")
+            elif self.phase=="tutorial":
+                if matches_form(form_scores(w,h,p)) and match(frame,TUTORIAL):
+                    tap(sock,self.d,"tutorial-continue",frame,(.50,.943),scores=scores(frame,TUTORIAL),pid=pid);self.advance("keyboard")
+                elif elapsed>=12 and keyboard_grid(frame):self.advance("keyboard")
+            elif self.phase=="keyboard":
+                point=keyboard_grid(frame)
+                if point and matches_form(form_scores(w,h,p)) and not match(frame,TUTORIAL):
+                    self.baseline=field_pixels(frame);save(self.d,"empty-keyboard",frame,pid=pid)
+                    tap(sock,self.d,"software-a",frame,point,grid="ten-nine-keycaps",pid=pid)
+                    self.advance("typed-a")
+            elif self.phase=="typed-a":
+                diff=difference(self.baseline,field_pixels(frame))
+                if diff>=1.2:
+                    save(self.d,"typed-a",frame,pid=pid,field_difference=diff)
+                    key(sock,5);key(sock,6);self.before=field_pixels(frame);self.advance("typed-abc")
+            elif self.phase=="typed-abc":
+                diff=difference(self.before,field_pixels(frame))
+                if diff>=.3 and difference(self.baseline,field_pixels(frame))>=1.2:
+                    save(self.d,"typed-abc",frame,pid=pid,field_difference=diff)
+                    for _ in range(3):key(sock,0x2a)
+                    self.advance("cleared")
+            elif self.phase=="cleared":
+                diff=difference(self.baseline,field_pixels(frame))
+                if diff<=.45:
+                    self.confirm+=1
+                    if self.confirm>=2:self.finish(frame,field_restored=diff,typed_and_cleared_candidate=True)
+                else:self.confirm=0
+            return
+        if not pid or on_home:return
+        if self.pid is None:self.pid=pid
+        if pid!=self.pid or elapsed<5:return
+        if self.target=="contacts":
+            if match(frame,CONTACTS):
+                self.confirm+=1
+                if self.confirm>=2:self.finish(frame,contacts_scores=scores(frame,CONTACTS))
+            else:self.confirm=0
+            return
+        if match(frame,FILES_ERROR):
+            if self.phase=="app-root" and not self.error_retried:
+                self.error_retried=True
+                tap(sock,self.d,"files-retry",frame,(.50,.626),scores=scores(frame,FILES_ERROR))
+                self.since=now
+            return
+        if self.phase=="app-root":
+            footer=footer_columns(frame)
+            if match(frame,RECENTS) and min(footer)>=16:
+                # A three-control footer on the known Recents screen; the
+                # rightmost ordinary tab is Browse. No destructive operation.
+                save(self.d,"files-recents",frame,pid=pid,footer_dark_counts=footer)
+                tap(sock,self.d,"browse-tap",frame,(.78,.942),recents_scores=scores(frame,RECENTS),footer_dark_counts=footer)
+                self.before=digest;self.advance("browse")
+        elif self.phase=="browse":
+            if elapsed>=12 and digest!=self.before and not self.ocr_used:
+                self.ocr_used=True;save(self.d,"files-browse",frame,pid=pid)
+                point=local_location_once(frame)
+                if not point:
+                    print("group1-no-unambiguous-local-location",flush=True);self.advance("unrecognized-browse");return
+                tap(sock,self.d,"local-location-tap",frame,point,label="On My iPhone")
+                self.before=digest;self.advance("local-location")
+        elif self.phase=="local-location":
+            if elapsed>=10 and digest!=self.before and not match(frame,RECENTS):
+                # Semantic destination still needs review of the actual image;
+                # a changed frame alone does not establish a working provider.
+                self.finish(frame,local_location_candidate=True)
+
+def capture(directory,root,target,seconds=850):
+    directory.mkdir(parents=True,exist_ok=True)
+    j=Journey(directory,root,target);deadline=time.monotonic()+seconds
+    last_saved=-1e9;last_digest=None;count=0
+    while time.monotonic()<deadline:
+        try:
+            with socket.create_connection(("127.0.0.1",27042),timeout=1) as sock:
+                sock.settimeout(30);current=None
+                while time.monotonic()<deadline:
+                    if select.select([sock],[],[],1)[0]:
+                        item=record(sock)
+                        if item:
+                            w,h,seq,pixels=item;current=(w,h,seq,pixels,hashlib.sha256(pixels).hexdigest());count+=1
+                    if current is None:continue
+                    now=time.monotonic()
+                    if current[-1]!=last_digest and now-last_saved>=2:
+                        save(directory,"latest",current,phase=j.phase,frames=count)
+                        last_saved=now;last_digest=current[-1]
+                    j.update(sock,current)
+        except (OSError,EOFError) as e:
+            print("panel-connection",type(e).__name__,str(e),flush=True);time.sleep(1)
+    return 0 if j.done or j.phase=="provider-running" else 1
+
+if __name__=="__main__":
+    if len(sys.argv)!=4 or sys.argv[3] not in TARGETS:sys.exit(2)
+    sys.exit(capture(Path(sys.argv[1]),Path(sys.argv[2]),sys.argv[3]))
