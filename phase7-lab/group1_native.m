@@ -3,6 +3,7 @@
 // The test owns a FIFO on a disposable offline firmware root.
 #import <Foundation/Foundation.h>
 #import <FileProvider/FileProvider.h>
+#include <dispatch/dispatch.h>
 #include <mach/mach.h>
 #include <mach/task_special_ports.h>
 #include <stdio.h>
