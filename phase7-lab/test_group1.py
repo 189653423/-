@@ -1,7 +1,7 @@
 import base64,copy,hashlib,json,os,socket,struct,tempfile,time,unittest
 from pathlib import Path
 from group1_panel import (SIZE,TUTORIAL,CONTACTS,FILES_ERROR,RECENTS,key_packet,
-                          match,keyboard_grid,footer_columns,Control,difference)
+                          match,keyboard_grid,footer_columns,Control,difference,GLYPHS,ERROR_BACK,OFFSETS,observed_keyboard,glyph_scores)
 from group1_stage import CACHE,DAEMONS,eager_original,write
 from check_group1 import read_frame
 from panel_capture import png
@@ -66,6 +66,28 @@ class Group1Tests(unittest.TestCase):
         xy=keyboard_grid(frame(p));self.assertIsNotNone(xy)
         self.assertAlmostEqual(xy[0],.1,delta=.025)
         self.assertAlmostEqual(xy[1],.772,delta=.02)
+    def test_translucent_native_keyboard_glyphs(self):
+        w,h=SIZE
+        pixels=bytearray(b"\xff"*(w*h*4))
+        for x,y,b64 in GLYPHS:
+            ref=base64.b64decode(b64,validate=True)
+            self.assertEqual(len(ref),108)
+            k=0
+            for dy in OFFSETS:
+                for dx in OFFSETS:
+                    i=4*(round((y+dy*.003)*h)*w+round((x+dx*.004)*w))
+                    pixels[i:i+3]=ref[k:k+3];k+=3
+        self.assertEqual(glyph_scores(frame(pixels)),[0.0]*len(GLYPHS))
+        self.assertEqual(observed_keyboard(frame(pixels)),(.107,.761))
+        for value in (0,255):
+            self.assertIsNone(observed_keyboard(frame(bytes([value])*(w*h*4))))
+        x,y,_=GLYPHS[0]
+        for dy in OFFSETS:
+            for dx in OFFSETS:
+                i=4*(round((y+dy*.003)*h)*w+round((x+dx*.004)*w))
+                pixels[i:i+3]=b"\xff"*3
+        self.assertIsNone(observed_keyboard(frame(pixels)))
+        self.assertEqual(len(base64.b64decode(ERROR_BACK[2],validate=True)),108)
     def test_exact_native_job_only_scheduling(self):
         with tempfile.TemporaryDirectory() as d:
             root=Path(d);cache=root/CACHE;cache.parent.mkdir(parents=True)
