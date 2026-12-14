@@ -20,6 +20,10 @@ python3 "$lab/group1_stage.py" "$root" "$SERVICE_TARGET" --disposable-offline > 
 cat "$RUNNER_TEMP/group1-manifest.json"
 cp "$root/usr/local/share/idroid-phase7/account-startup.json" "$RUNNER_TEMP/account-manifest.json"
 python3 "$lab/service_inventory.py" "$root" account > "$RUNNER_TEMP/service-inventory.json"
+if [[ "$SERVICE_TARGET" == files || "$SERVICE_TARGET" == provider ]]; then
+  python3 "$lab/group1_provider_inventory.py" "$root" > "$RUNNER_TEMP/group1-provider-inventory.json"
+  cat "$RUNNER_TEMP/group1-provider-inventory.json"
+fi
 app_path=$(python3 -c 'import json,sys; from pathlib import Path; p=Path(sys.argv[1]); t=sys.argv[2]; m=json.loads((p/"group1-manifest.json").read_text()); print(m["daemons"]["fileproviderd"]["executable"] if t=="provider" else json.loads((p/"service-inventory.json").read_text())["apps"][{"account-keyboard":"com.apple.Preferences","contacts":"com.apple.MobileAddressBook","files":"com.apple.DocumentsApp"}[t]]["executable"])' "$RUNNER_TEMP" "$SERVICE_TARGET")
 app_process=${app_path##*/}
 [[ "$app_process" =~ ^[A-Za-z0-9_]{1,15}$ ]]
