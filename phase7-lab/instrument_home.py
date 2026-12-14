@@ -12,8 +12,8 @@ def apply(source):
         raise ValueError("unexpected upstream home notification implementation")
     replacement = r'''static bool watchHome(void) {
   static int token;
-  uint32_t status = notify_register_dispatch("com.apple.springboard.finishedstartup", &token,
-                           dispatch_queue_create("dev.idroid.phase7.home", DISPATCH_QUEUE_SERIAL), ^(int t) {
+  dispatch_queue_t queue = dispatch_queue_create("dev.idroid.phase7.home", DISPATCH_QUEUE_SERIAL);
+  uint32_t status = notify_register_dispatch("com.apple.springboard.finishedstartup", &token, queue, ^(int t) {
     (void)t;
     fprintf(stderr, "phase7-home-event=received\n");
     // This marker is only written in response to the real SpringBoard event.
@@ -42,7 +42,23 @@ def apply(source):
     fprintf(stderr, "phase7-home-marker=failed\n");
   });
   fprintf(stderr, "phase7-home-notify-register=%u\n", status);
-  return status == NOTIFY_STATUS_OK;
+  if (status != NOTIFY_STATUS_OK) return false;
+  // Independent, uniquely named local control. Never post the actual
+  // SpringBoard event or use this control to publish kHomeReady.
+  static int control;
+  char name[96];
+  snprintf(name, sizeof name, "dev.idroid.phase7.home.control.%d", getpid());
+  uint32_t registration = notify_register_dispatch(name, &control, queue, ^(int t) {
+    fprintf(stderr, "phase7-home-control=received\n");
+    notify_cancel(t);
+  });
+  fprintf(stderr, "phase7-home-control-register=%u\n", registration);
+  if (registration == NOTIFY_STATUS_OK) {
+    uint32_t posted = notify_post(name);
+    fprintf(stderr, "phase7-home-control-post=%u\n", posted);
+    if (posted != NOTIFY_STATUS_OK) notify_cancel(control);
+  }
+  return true;
 }
 
 '''
