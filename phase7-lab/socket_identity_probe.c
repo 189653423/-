@@ -65,6 +65,13 @@ static int local(void) {
 }
 
 static int activated(void) {
+    typedef int (*makefd_fn)(unsigned);
+    makefd_fn makefd = (makefd_fn)dlsym(RTLD_DEFAULT,"fileport_makefd");
+    if (!makefd) { puts("fileport-symbol-missing"); return 0; }
+    errno=0;
+    int bad=makefd(0);
+    printf("invalid-fileport-rejected=%d\n",bad<0);
+    if(bad>=0){close(bad);return 0;}
     typedef int (*activate_fn)(const char*, int**, size_t*);
     activate_fn activate = (activate_fn)dlsym(RTLD_DEFAULT,"launch_activate_socket");
     if (!activate) { puts("activation-symbol-missing"); return 0; }
@@ -82,6 +89,21 @@ static int activated(void) {
              a.sun_family==AF_UNIX &&
              !strcmp(a.sun_path,"/private/var/tmp/phase7-activation.sock");
         printf("activation-native-listener=%d\n",ok);
+        // Verify the exact listening open-file description works, not a fake
+        // descriptor or a newly created socket with similar metadata.
+        if (ok) {
+            int client=socket(AF_UNIX,SOCK_STREAM,0), peer=-1;
+            char byte=0;
+            if (client < 0 || connect(client,(struct sockaddr*)&a,n)) ok=0;
+            else {
+                peer=accept(fds[0],NULL,NULL);
+                ok=peer>=0 && write(client,"F",1)==1 &&
+                   read(peer,&byte,1)==1 && byte=='F';
+            }
+            if(peer>=0)close(peer);
+            if(client>=0)close(client);
+            printf("activation-native-payload=%d\n",ok);
+        }
     }
     if (rc==0 && fds) {
         for(size_t i=0;i<count;i++) close(fds[i]);
