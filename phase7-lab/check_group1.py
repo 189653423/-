@@ -4,7 +4,7 @@ import hashlib,json,re,struct,sys,zlib
 from pathlib import Path
 from check_local_services import check as check_local
 from group1_panel import (SIZE,CONTACTS,FILES_ERROR,RECENTS,TUTORIAL,
-                         match,field_pixels,difference,observed_keyboard,ERROR_BACK,score)
+                         match,field_pixels,deletion_pixels,difference,observed_keyboard,ERROR_BACK,score)
 from group1_contract import parse_destination,destination_header,provider_negative,delete_observation
 from group1_observations import browse_location,typed_text
 from panel_service_keyboard import matches_form,form_scores
@@ -89,7 +89,7 @@ def check(directory,target,app_path,pid,post):
                 add(f"observed-deletion-{i+1}",before_meta["pid"]==after_meta["pid"]==int(pid)
                     and after_meta["mode"]==mode and before_frame[2]>=previous[2]
                     and delete_observation(i,after_frame[2],before_frame[2],typed_text(after_frame),
-                        difference(field_pixels(before_frame),field_pixels(after_frame))))
+                        difference(deletion_pixels(before_frame),deletion_pixels(after_frame))))
                 previous=after_frame
             add("different-insertion-frame",len({base[-1],aframe[-1],bframe[-1]})==3)
             scope="actual native touchscreen and HID insertion and observed deletion; touchscreen fallback does not pass HID gate; intermediate deletion frame requires review"
