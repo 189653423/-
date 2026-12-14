@@ -2,7 +2,7 @@ name: Phase 7 original Settings offline route acceptance (no APK)
 on:
   push:
     branches: [stability-apple-services]
-    paths: ['phase7-lab/settings_probe.m', 'phase7-lab/stage_settings.py', 'phase7-lab/check_settings.py', 'phase7-lab/test_settings.py', 'phase7-lab/instrument_home.py', 'phase7-lab/panel_capture.py', 'phase7-lab/test_panel_capture.py', 'phase7-lab/socket_identity_patch.py', 'phase7-lab/socket_identity_probe.c', '.github/workflows/phase7-settings.yml']
+    paths: ['phase7-lab/settings_probe.m', 'phase7-lab/stage_settings.py', 'phase7-lab/check_settings.py', 'phase7-lab/test_settings.py', 'phase7-lab/instrument_home.py', 'phase7-lab/panel_capture.py', 'phase7-lab/test_panel_capture.py', 'phase7-lab/socket_identity_patch.py', 'phase7-lab/socket_identity_probe.c', 'phase7-lab/fileport_relay_patch.py', '.github/workflows/phase7-settings.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -30,6 +30,7 @@ jobs:
           export ANDROID_NDK="$ANDROID_HOME/ndk/$NDK_VERSION"
           if [ ! -d "$ANDROID_NDK" ]; then "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;$NDK_VERSION"; fi
           python3 "$GITHUB_WORKSPACE/phase7-lab/socket_identity_patch.py" "$PWD"
+          python3 "$GITHUB_WORKSPACE/phase7-lab/fileport_relay_patch.py" "$PWD"
           scripts/build.sh
       - uses: actions/upload-artifact@v4
         with:
@@ -183,6 +184,8 @@ jobs:
           fi
           grep -qx 'socket-state=pass' "$RUNNER_TEMP/socket-state.log" || status=1
           grep -qx 'activation=pass' "$RUNNER_TEMP/socket-activation.log" || status=1
+          grep -qx 'activation-native-payload=1' "$RUNNER_TEMP/socket-activation.log" || status=1
+          grep -qx 'invalid-fileport-rejected=1' "$RUNNER_TEMP/socket-activation.log" || status=1
           if [ -f "$root/private/var/tmp/phase7-home.log" ]; then
             cp "$root/private/var/tmp/phase7-home.log" "$RUNNER_TEMP/home-notification.log"
             cat "$RUNNER_TEMP/home-notification.log"
