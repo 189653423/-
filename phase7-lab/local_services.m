@@ -98,7 +98,11 @@ static int provider(void) {
     __block BOOL done=NO;
     __block NSError *failure=nil;
     __block NSInteger count=-1;
-    // Public API returns domains belonging to the caller, not global iCloud domains.
+    // This public API is scoped to the caller's own File Provider extension,
+    // if any. This unprivileged CLI has no extension. Report actual outcome
+    // without assuming it is allowed or useful as a global provider check.
+    NSTimeInterval start=NSProcessInfo.processInfo.systemUptime;
+    printf("diagnostic-provider-request uptime=%.3f\n",start);
     [NSFileProviderManager getDomainsWithCompletionHandler:^(NSArray<NSFileProviderDomain *> *domains,NSError *error){
         @synchronized(NSFileProviderManager.class) {
             failure=error;
@@ -106,16 +110,23 @@ static int provider(void) {
             done=YES;
         }
     }];
-    for(unsigned i=0;i<300;i++) {
+    // runUntilDate can return immediately if no sources are installed.
+    // Count elapsed monotonic time, not run-loop iterations.
+    const NSTimeInterval deadline=start+90.0;
+    while(NSProcessInfo.processInfo.systemUptime<deadline) {
         @synchronized(NSFileProviderManager.class) {
             if(done) {
+                printf("diagnostic-provider-completion elapsed=%.3f\n",NSProcessInfo.processInfo.systemUptime-start);
                 printf("provider-caller-domain-count=%ld\n",(long)count);
                 if(failure)return fail("provider-domains",failure);
                 return count>=0?0:fail("provider-nil-domains",nil);
             }
         }
         [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:.1]];
+        // Prevent a hot spin when the run loop has no input sources.
+        usleep(50000);
     }
+    printf("diagnostic-provider-timeout elapsed=%.3f\n",NSProcessInfo.processInfo.systemUptime-start);
     return fail("provider-callback-timeout",nil);
 }
 int main(int argc,char **argv) {
