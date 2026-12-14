@@ -23,7 +23,7 @@ jobs:
     timeout-minutes: 8
     steps:
       - uses: actions/checkout@v4
-      - name: Short host-only syntax and functional regressions
+      - name: Short host-only syntax, local-directory label and individual deletion regressions
         run: |
           cd phase7-lab
           bash -n group1_execute.sh
