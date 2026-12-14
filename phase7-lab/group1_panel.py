@@ -13,7 +13,7 @@ from panel_services import settings_scores,matches_settings,save_json
 from panel_service_keyboard import sheet_scores,matches_sheet,form_scores,matches_form,fresh_live,stable_pid
 
 from group1_observations import browse_location,typed_text,StableObservation,files_loading
-from group1_contract import destination_header,parse_destination
+from group1_contract import destination_header,parse_destination,delete_observation
 
 KEY=0x594b4449
 # Actual original scanouts: QuickPath 16725804735, Contacts 16719219456,
@@ -218,12 +218,29 @@ class Journey:
         self.error_retried=False;self.error_back=False;self.ocr_used=False;self.done=False
         self.route_stable=StableObservation()
         self.loading_stable=StableObservation()
+        self.delete_index=0;self.delete_sequence=None;self.delete_mode=None
+        self.delete_modes=[];self.delete_before=None
     def advance(self,phase):
         self.phase=phase;self.since=time.monotonic();self.confirm=0
         print("group1-phase",phase,flush=True)
     def finish(self,frame,**extra):
         save(self.d,"terminal",frame,target=self.target,pid=self.pid,**extra)
         self.done=True;self.advance("done")
+    def issue_delete(self,sock,frame,mode):
+        # Both routes use original native input; never tap Account Continue.
+        # The backspace glyph is confirmed on the real visible keyboard.
+        s=glyph_scores(frame)
+        if max(s)>18:return False
+        name="delete-"+str(self.delete_index+1)+"-"+mode
+        if mode=="hid":
+            save(self.d,name,frame,pid=self.pid,glyph_scores=s)
+            key(sock,0x2a)
+        else:
+            tap(sock,self.d,name,frame,(.928,.826),pid=self.pid,glyph_scores=s)
+        self.delete_sequence=frame[2];self.delete_before=field_pixels(frame)
+        self.delete_mode=mode;self.since=time.monotonic()
+        return True
+
     def update(self,sock,frame):
         w,h,_,p,digest=frame
         if (w,h)!=SIZE or self.done:return
@@ -287,13 +304,31 @@ class Journey:
                 diff=difference(self.before,field_pixels(frame))
                 if diff>=.3 and difference(self.baseline,field_pixels(frame))>=1.2 and typed_text(frame)=="abc":
                     save(self.d,"typed-abc",frame,pid=pid,field_difference=diff,text="abc")
-                    for _ in range(3):key(sock,0x2a)
-                    self.advance("cleared")
+                    self.advance("delete-characters")
+            elif self.phase=="delete-characters":
+                if self.delete_sequence is None:
+                    self.issue_delete(sock,frame,"hid")
+                    return
+                change=difference(self.delete_before,field_pixels(frame))
+                if max(glyph_scores(frame))<=18 and delete_observation(self.delete_index,seq,self.delete_sequence,typed_text(frame),change):
+                    save(self.d,"delete-result-"+str(self.delete_index+1),frame,pid=pid,mode=self.delete_mode,field_difference=change,text=typed_text(frame))
+                    self.delete_modes.append(self.delete_mode)
+                    self.delete_index+=1
+                    self.delete_sequence=None
+                    self.since=now
+                    if self.delete_index==3:self.advance("cleared")
+                elif elapsed>=12 and change<=.15 and self.delete_mode=="hid":
+                    # One guarded native screen-key fallback on an unchanged
+                    # field. Record it separately; it cannot pass the HID gate.
+                    self.issue_delete(sock,frame,"touch")
+                elif elapsed>=25:
+                    save(self.d,"delete-timeout",frame,pid=pid,step=self.delete_index+1,mode=self.delete_mode)
+                    self.advance("delete-timeout")
             elif self.phase=="cleared":
                 diff=difference(self.baseline,field_pixels(frame))
                 if diff<=.45 and typed_text(frame)=="":
                     self.confirm+=1
-                    if self.confirm>=2:self.finish(frame,field_restored=diff,typed_and_cleared_candidate=True)
+                    if self.confirm>=2:self.finish(frame,field_restored=diff,typed_and_cleared_candidate=True,delete_modes=self.delete_modes)
                 else:self.confirm=0
             return
         if not pid or on_home:
