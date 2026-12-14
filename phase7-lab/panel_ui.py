@@ -9,6 +9,7 @@ do not send any touch. No Apple Account URL or privileges are requested.
 import hashlib
 import json
 import socket
+import select
 import struct
 import sys
 import time
@@ -56,63 +57,75 @@ def atomic(path, data):
 def capture(directory, ready, seconds=420):
     directory.mkdir(parents=True,exist_ok=True)
     deadline=time.monotonic()+seconds
-    first_match=None
     tapped=False
     tap_time=None
     frames=0
     hashes=set()
-    last_saved=-1e9
-    last_digest=None
     post_count=0
-    report={}
+    saved_digest=None
     while time.monotonic()<deadline:
         try:
             with socket.create_connection(("127.0.0.1",27042),timeout=1) as sock:
-                sock.settimeout(8)
+                # The server deliberately emits only changed pictures. Idle
+                # is normal, not a broken connection. Keep its last frame.
+                sock.settimeout(30)
+                current=None
+                first_match=None
                 while time.monotonic()<deadline:
-                    item=record(sock)
-                    if item is None:
-                        continue
-                    w,h,seq,pixels=item
-                    now=time.monotonic()
-                    digest=hashlib.sha256(pixels).hexdigest()
-                    frames+=1
-                    hashes.add(digest)
-                    scores=home_scores(w,h,pixels)
-                    home=matches_home(scores)
-                    if not tapped:
-                        if ready.is_file() and home:
-                            if first_match is None:
-                                first_match=now
-                            elif now-first_match>=2:
-                                atomic(directory/"home-before-tap.png",png(w,h,pixels))
-                                # Exactly one ordinary tap. Set flag before sending:
-                                # a disconnected socket must never repeat an input.
-                                tapped=True
-                                tap_time=time.monotonic()
-                                sock.sendall(touch_packet(0))
-                                time.sleep(.10)
-                                sock.sendall(touch_packet(2))
-                                atomic(directory/"tap.json",json.dumps({
-                                    "home_scores":scores,"width":w,"height":h,
-                                    "x":.619,"y":.695,"frame_sha256":digest}).encode())
-                                print("home-layout-confirmed; settings-icon-tapped",flush=True)
-                        else:
+                    if select.select([sock],[],[],1)[0]:
+                        item=record(sock)
+                        if item is None:
+                            continue
+                        w,h,seq,pixels=item
+                        digest=hashlib.sha256(pixels).hexdigest()
+                        frames+=1
+                        hashes.add(digest)
+                        scores=home_scores(w,h,pixels)
+                        home=matches_home(scores)
+                        current=(w,h,seq,pixels,digest,scores,home)
+                        if not home:
                             first_match=None
-                    elif tap_time is not None and now-tap_time>=2:
-                        post_count+=1
-                        if digest!=last_digest and now-last_saved>=2:
-                            atomic(directory/"after-last.png",png(w,h,pixels))
-                            if post_count==1 or not (directory/"after-first.png").exists():
-                                atomic(directory/"after-first.png",png(w,h,pixels))
-                            last_saved=now
-                            last_digest=digest
-                            report={"frames":frames,"distinct_frames":len(hashes),
+                        if frames==1:
+                            atomic(directory/"first.png",png(w,h,pixels))
+                        if digest!=saved_digest:
+                            atomic(directory/"latest.png",png(w,h,pixels))
+                            atomic(directory/"latest.json",json.dumps({
+                                "frames":frames,"distinct_frames":len(hashes),
+                                "sequence":seq,"home_scores":scores,
+                                "home_ready":ready.is_file(),"frame_sha256":digest}).encode())
+                            print("frame",seq,"home",scores,"ready",ready.is_file(),flush=True)
+                            saved_digest=digest
+                        if tapped:
+                            post_count+=1
+                            if time.monotonic()-tap_time>=2:
+                                image=png(w,h,pixels)
+                                if not (directory/"after-first.png").exists():
+                                    atomic(directory/"after-first.png",image)
+                                atomic(directory/"after-last.png",image)
+                                atomic(directory/"ui-panel.json",json.dumps({
+                                    "frames":frames,"distinct_frames":len(hashes),
                                     "post_frames":post_count,"last_frame_home":home,
-                                    "last_frame_sha256":digest,"sequence":seq}
-                            atomic(directory/"ui-panel.json",json.dumps(report).encode())
-                    if frames==1:
-                        atomic(directory/"first.png",png(w,h,pixels))
+                                    "last_frame_sha256":digest,"sequence":seq}).encode())
+                    if current is None or tapped:
+                        continue
+                    w,h,seq,pixels,digest,scores,home=current
+                    now=time.monotonic()
+                    if not (ready.is_file() and home):
+                        first_match=None
+                        continue
+                    if first_match is None:
+                        first_match=now
+                    elif now-first_match>=2:
+                        atomic(directory/"home-before-tap.png",png(w,h,pixels))
+                        tapped=True
+                        tap_time=time.monotonic()
+                        sock.sendall(touch_packet(0))
+                        time.sleep(.10)
+                        sock.sendall(touch_packet(2))
+                        atomic(directory/"tap.json",json.dumps({
+                            "home_scores":scores,"width":w,"height":h,
+                            "x":.619,"y":.695,"frame_sha256":digest}).encode())
+                        print("home-layout-confirmed; settings-icon-tapped",flush=True)
         except (OSError,EOFError) as e:
             print("panel-connection:",type(e).__name__,flush=True)
             time.sleep(1)
