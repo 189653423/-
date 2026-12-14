@@ -73,7 +73,7 @@ class StageTests(unittest.TestCase):
             report = prepare(root)
             jobs = read(root / CACHE)["LaunchDaemons"]
             self.assertEqual(jobs["sb"], ui)
-            self.assertEqual(jobs["installer"], installer)
+            self.assertEqual(jobs["installer"], dict(installer, StandardOutPath="/private/var/tmp/phase7-home.log", StandardErrorPath="/private/var/tmp/phase7-home.log"))
             self.assertTrue(jobs["native"]["RunAtLoad"])
             self.assertEqual(jobs["/System/Library/LaunchDaemons/" + LABEL + ".plist"]["UserName"], "mobile")
             self.assertEqual(report["prepared_binary_sha256"], hashlib.sha256(b"fixture").hexdigest())
