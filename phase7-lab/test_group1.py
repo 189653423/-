@@ -1,4 +1,4 @@
-import base64,copy,hashlib,json,os,socket,struct,tempfile,unittest
+import base64,copy,hashlib,json,os,socket,struct,tempfile,time,unittest
 from pathlib import Path
 from group1_panel import (SIZE,TUTORIAL,CONTACTS,FILES_ERROR,RECENTS,key_packet,
                           match,keyboard_grid,footer_columns,Control,difference)
@@ -32,15 +32,27 @@ class Group1Tests(unittest.TestCase):
                 client.sendall(b"IDROID-")
                 control.pump();self.assertFalse(control.send())
                 client.sendall(b"GROUP1\n")
-                control.pump();self.assertTrue(control.send())
-                self.assertEqual(client.recv(3),b"GO\n")
+                deadline=time.monotonic()+2
+                while control.pending!=b"IDROID-GROUP1\n" and time.monotonic()<deadline:
+                    control.pump();time.sleep(.005)
+                self.assertTrue(control.send())
+                with client.makefile("rb") as stream:self.assertEqual(stream.read(3),b"GO\n")
                 self.assertFalse(control.send())
         finally:control.close()
     def test_control_reject_invalid_hello(self):
         control=Control(0)
         try:
             with socket.create_connection(control.listener.getsockname(),timeout=2) as client:
-                client.sendall(b"WRONG\n");control.pump()
+                client.sendall(b"WRONG\n")
+                deadline=time.monotonic()+2
+                while time.monotonic()<deadline:
+                    control.pump()
+                    if control.peer is None:
+                        client.settimeout(.05)
+                        try:
+                            if client.recv(1)==b"":break
+                        except TimeoutError:pass
+                    time.sleep(.005)
                 self.assertFalse(control.send());self.assertIsNone(control.peer)
         finally:control.close()
     def test_keycap_layout(self):
