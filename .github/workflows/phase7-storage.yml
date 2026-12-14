@@ -2,7 +2,7 @@ name: Phase 7 credential storage primitive and Android API compatibility (no APK
 on:
   push:
     branches: [stability-apple-services]
-    paths: ['phase7-lab/KeyEnvelope.java', 'phase7-lab/SecureRecordStore.java', 'phase7-lab/SecureRecordStoreTest.java', 'phase7-lab/SecureRecordProcessTest.java', 'phase7-lab/AndroidKeyProvider.java', '.github/workflows/phase7-storage.yml']
+    paths: ['phase7-lab/KeyEnvelope.java', 'phase7-lab/SecureRecordStore.java', 'phase7-lab/SecureRecordStoreTest.java', 'phase7-lab/SecureRecordProcessTest.java', 'phase7-lab/AndroidKeyProvider.java', 'phase7-lab/PrivateStoreLifecycle.java', 'phase7-lab/PrivateStoreLifecycleTest.java', 'phase7-lab/AndroidPrivateStore.java', '.github/workflows/phase7-storage.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -21,9 +21,10 @@ jobs:
           set -euxo pipefail
           cd phase7-lab
           mkdir -p "$RUNNER_TEMP/classes"
-          javac --release 8 -Xlint:all,-options -Werror -d "$RUNNER_TEMP/classes" KeyEnvelope.java SecureRecordStore.java SecureRecordStoreTest.java SecureRecordProcessTest.java
+          javac --release 8 -Xlint:all,-options -Werror -d "$RUNNER_TEMP/classes" KeyEnvelope.java SecureRecordStore.java SecureRecordStoreTest.java SecureRecordProcessTest.java PrivateStoreLifecycle.java PrivateStoreLifecycleTest.java
           java -cp "$RUNNER_TEMP/classes" dev.idroid.phase7.SecureRecordStoreTest
           java -cp "$RUNNER_TEMP/classes" dev.idroid.phase7.SecureRecordProcessTest
+          java -cp "$RUNNER_TEMP/classes" dev.idroid.phase7.PrivateStoreLifecycleTest
   android-api:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -41,6 +42,7 @@ jobs:
           test -s "$sdk"
           cd phase7-lab
           mkdir -p "$RUNNER_TEMP/android-classes"
-          javac --release 8 -Xlint:all,-options,-deprecation -Werror -cp "$sdk" -d "$RUNNER_TEMP/android-classes" KeyEnvelope.java SecureRecordStore.java AndroidKeyProvider.java
+          javac --release 8 -Xlint:all,-options,-deprecation -Werror -cp "$sdk" -d "$RUNNER_TEMP/android-classes" KeyEnvelope.java SecureRecordStore.java AndroidKeyProvider.java PrivateStoreLifecycle.java AndroidPrivateStore.java
           test -s "$RUNNER_TEMP/android-classes/dev/idroid/phase7/AndroidKeyProvider.class"
+          test -s "$RUNNER_TEMP/android-classes/dev/idroid/phase7/AndroidPrivateStore.class"
           echo "Android SDK compile only; hardware execution, integration, and credential safety NOT verified."
