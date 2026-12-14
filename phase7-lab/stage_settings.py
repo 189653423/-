@@ -35,6 +35,13 @@ def prepare(root):
     for key, job in stock_jobs.items():
         if isinstance(job, dict) and job.get("Label") in ("com.apple.SpringBoard", "dev.idroid.installd"):
             jobs[key] = job
+    installers = [job for job in jobs.values() if isinstance(job, dict) and job.get("Label") == "dev.idroid.installd"]
+    if len(installers) != 1:
+        raise ValueError("expected exactly one original iDroid installer job")
+    # Capture actual notification registration and marker write errors; do not
+    # change launch identity, permissions, executable, or scheduling.
+    installers[0]["StandardOutPath"] = "/private/var/tmp/phase7-home.log"
+    installers[0]["StandardErrorPath"] = "/private/var/tmp/phase7-home.log"
     native_install = [job for job in jobs.values() if isinstance(job, dict)
                       and any(str(arg).endswith("/installd") for arg in job.get("ProgramArguments", []))]
     if len(native_install) != 1:
