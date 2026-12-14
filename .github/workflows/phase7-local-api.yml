@@ -67,7 +67,7 @@ jobs:
   execute:
     needs: [kernel, guest-binaries]
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 35
+    timeout-minutes: 60
     env:
       IDROID_TARGET: local
     steps:
@@ -108,7 +108,20 @@ jobs:
           test "$(df --output=avail -BG "$IDROID_LOCAL_DIR" | tail -1 | tr -dc 0-9)" -ge 40
           chmod 755 build/android/ikernel build/guest/*
           scripts/build-fwprep.sh host
-          curl -fsSL --retry 5 --retry-all-errors -C - -o "$IDROID_LOCAL_DIR/fw.ipsw" "$IPSW_URL"
+          # Bound a stalled CDN transfer, retain partial bytes for a resumed
+          # attempt, and never enter firmware preparation on an incomplete download.
+          downloaded=0
+          for attempt in 1 2 3; do
+            echo "firmware-download attempt=$attempt existing-bytes=$(stat -c %s "$IDROID_LOCAL_DIR/fw.ipsw" 2>/dev/null || echo 0)"
+            if curl -fsSL --connect-timeout 20 --speed-limit 32768 --speed-time 90 --max-time 720 -C - -o "$IDROID_LOCAL_DIR/fw.ipsw" "$IPSW_URL"; then
+              downloaded=1
+              break
+            fi
+            sleep 5
+          done
+          test "$downloaded" = 1
+          test -s "$IDROID_LOCAL_DIR/fw.ipsw"
+          stat -c 'firmware-download complete-bytes=%s' "$IDROID_LOCAL_DIR/fw.ipsw"
           build/host/fwprep install -local-ipsw -firmware "$IDROID_LOCAL_DIR/firmware" -root "$IDROID_LOCAL_DIR/root" -ikernel "$PWD/build/android/ikernel" < "$IDROID_LOCAL_DIR/fw.ipsw" 2>&1 | grep -v '^progress ' | tail -60
           rm -f "$IDROID_LOCAL_DIR/fw.ipsw"
       - name: Native local APIs and descriptor capability checks in an offline guest
