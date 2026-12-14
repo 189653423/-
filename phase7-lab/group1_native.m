@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Native ordinary app launch and caller-scoped provider diagnostics only.
-// The test owns a FIFO on a disposable offline firmware root.
+// Test control is restricted to TCP loopback in a disposable offline namespace.
 #import <Foundation/Foundation.h>
 #import <FileProvider/FileProvider.h>
 #include <dispatch/dispatch.h>
@@ -12,6 +12,10 @@
 #include <unistd.h>
 #include <errno.h>
 #include <string.h>
+#include <sys/socket.h>
+#include <netinet/in.h>
+#include <arpa/inet.h>
+#include <sys/time.h>
 extern kern_return_t bootstrap_look_up(mach_port_t,const char*,mach_port_t*);
 
 @interface LSApplicationWorkspace : NSObject
@@ -25,23 +29,42 @@ static int fail(const char *step,int error) {
     return 1;
 }
 static int wait_request(void) {
-    // No guest-clock deadline: the runner bounds the entire process.
-    // The test host writes exactly GO after the original home event and
-    // an actual rendered Home Screen (or observed original provider process).
+    // The host and the guest share this private test network namespace.
+    // No pathname crossing a guest mount, no external listener, no privileged
+    // service request. The runner bounds this test process.
     puts("group1-waiting-for-request=1");
-    int fd;
-    do {fd=open("/private/var/tmp/phase7-group1-launch.fifo",O_RDONLY|O_CLOEXEC);} while(fd<0 && errno==EINTR);
-    if(fd<0)return fail("fifo-open",errno);
-    char request[3];
+    int fd=-1;
+    struct sockaddr_in addr={0};
+    addr.sin_len=sizeof addr;
+    addr.sin_family=AF_INET;
+    addr.sin_port=htons(27049);
+    addr.sin_addr.s_addr=htonl(INADDR_LOOPBACK);
+    for (;;) {
+        fd=socket(AF_INET,SOCK_STREAM,0);
+        if(fd<0)return fail("control-socket",errno);
+        if(connect(fd,(struct sockaddr *)&addr,sizeof addr)==0)break;
+        int e=errno;close(fd);
+        if(e!=ECONNREFUSED && e!=EINTR && e!=ETIMEDOUT)return fail("control-connect",e);
+        sleep(1);
+    }
+    puts("group1-control-connected=1");
+    const char hello[]="IDROID-GROUP1\n";
     size_t off=0;
+    while(off<sizeof hello-1) {
+        ssize_t n=write(fd,hello+off,sizeof hello-1-off);
+        if(n<0 && errno==EINTR)continue;
+        if(n<=0){int e=errno;close(fd);return fail("control-hello",e);}
+        off+=(size_t)n;
+    }
+    char request[3];off=0;
     while(off<sizeof request) {
         ssize_t n=read(fd,request+off,sizeof request-off);
         if(n<0 && errno==EINTR)continue;
-        if(n<=0){int e=n<0?errno:0;close(fd);return fail("fifo-read",e);}
+        if(n<=0){int e=n<0?errno:0;close(fd);return fail("control-read",e);}
         off+=(size_t)n;
     }
     close(fd);
-    if(memcmp(request,"GO\n",3))return fail("fifo-token",EINVAL);
+    if(memcmp(request,"GO\n",3))return fail("control-token",EINVAL);
     puts("group1-request-received=1");
     if(access("/private/var/idroid/home-ready",F_OK)!=0)return fail("home-marker-not-visible",errno);
     puts("group1-original-home-ready=1");
