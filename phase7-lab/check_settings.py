@@ -28,11 +28,19 @@ def evaluate(manifest, boot, probe, process):
     accounts_ready = set(account_execs) == {"com.apple.accountsd", "com.apple.akd", "com.apple.appleaccountd", "com.apple.appleidsetupd"} and all(account_execs.values())
     live_guest = any(re.fullmatch(r"Preferences pid=[1-9][0-9]* guest-executable=1 guest-netns=1", line)
                      for line in process)
-    complete = [line for line in probe if line.startswith("settings-")] == list(MARKERS)
+    # Control and diagnostic lines do not substitute for any route marker.
+    complete = [line for line in probe if line.startswith("settings-")
+                and not line.startswith(("settings-control-", "settings-diagnostic-"))] == list(MARKERS)
+    normal_launch = (native_exec and live_guest and
+                     probe.count("settings-control-bundle-request=com.apple.Preferences") == 1 and
+                     probe.count("settings-control-bundle-returned=1") == 1 and
+                     any(re.fullmatch(r"Preferences pid=[1-9][0-9]* guest-executable=1 guest-netns=1 before-route=1", line)
+                         for line in process))
     passed = all((valid_manifest, isolation, native_exec, live_guest, complete, accounts_ready))
     return {"scope": "offline original Settings launch and URL dispatch; not screen rendering or authentication",
             "passed": passed, "manifest_valid": valid_manifest, "isolation_verified": isolation,
             "native_settings_exec": native_exec, "live_guest_process": live_guest,
+            "normal_launch_observed": normal_launch,
             "route_dispatch_verified": complete, "account_daemon_execs": account_execs,
             "screen_render_verified": False, "login_verified": False,
             "probe_output": probe}
