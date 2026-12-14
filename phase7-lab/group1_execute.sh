@@ -93,6 +93,16 @@ while [ "$SECONDS" -lt "$deadline" ]; do
         printf 'elapsed=%s target=%s pid=%s\n' "$SECONDS" "$app_process" "$current"
         cat "/proc/$current/stat" "/proc/$current/schedstat" "/proc/$current/wchan" 2>/dev/null || true
         printf '\n'
+        if [ "$SERVICE_TARGET" = files ]; then
+          for provider_pid in $(pgrep -x fileproviderd || true); do
+            if [ "$(readlink "/proc/$provider_pid/exe" 2>/dev/null || true)" = "$IK" ] &&
+               [ "$(readlink "/proc/$provider_pid/ns/net" 2>/dev/null || true)" = "$receiver_net" ]; then
+              printf 'elapsed=%s target=fileproviderd pid=%s\n' "$SECONDS" "$provider_pid"
+              cat "/proc/$provider_pid/stat" "/proc/$provider_pid/schedstat" "/proc/$provider_pid/wchan" 2>/dev/null || true
+              printf '\n'
+            fi
+          done
+        fi
       } >> "$RUNNER_TEMP/group1-host-samples.log"
     fi
   else
