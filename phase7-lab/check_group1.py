@@ -37,6 +37,16 @@ def read_frame(directory,name):
     if digest!=report["frame_sha256"]:raise ValueError("scanout digest mismatch")
     return report,(w,h,report["sequence"],pixels,digest)
 
+def provider_negative(native):
+    # This particular diagnostic CLI owns no File Provider extension.
+    # Treat a real documented providerNotFound as the negative-control result,
+    # never as a successful registered-provider domain query.
+    return (len(re.findall(r"^group1-provider-callback=1 domain=NSFileProviderErrorDomain code=-2001 count=-1$",native,re.M))==1
+            and native.count("group1-provider-unregistered-caller=1")==1
+            and native.count("group1-provider-finished=0")==1
+            and native.count("group1-provider-finished=1")==0
+            and len(re.findall(r"^group1-provider-callback=",native,re.M))==1)
+
 def check(directory,target,app_path,pid,post):
     p=directory/"group1-panel"
     boot=(directory/"group1-boot.log").read_text(errors="replace")
@@ -58,9 +68,8 @@ def check(directory,target,app_path,pid,post):
         add("provider-native-exec","exec /usr/local/bin/group1-native: dyld " in boot)
         expected=len(manifest["daemons"]["fileproviderd"]["mach_services"])
         add("provider-real-bootstrap",expected>0 and native.count(f"group1-provider-lookup-valid={expected}/{expected}")==1)
-        add("provider-callback",len(re.findall(r"^group1-provider-callback=1 domain=none code=0 count=[0-9]+$",native,re.M))==1)
-        add("provider-finished",native.count("group1-provider-finished=1")==1)
-        scope="caller-owned domain enumeration only; not global iCloud or authenticated provider"
+        add("provider-negative-control",provider_negative(native))
+        scope="NEGATIVE CONTROL ONLY: actual service rejects a CLI without its own provider extension; positive domain access remains unverified"
     else:
         report,terminal=read_frame(p,"terminal")
         add("terminal-pid-and-target",report["pid"]==int(pid) and report["target"]==target)
@@ -102,7 +111,8 @@ def check(directory,target,app_path,pid,post):
                 scope="native Files local location and meaningful listing plus local Foundation CRUD; not GUI CRUD or cloud synchronization"
     result={"target":target,"passed":all(assertions.values()),"assertions":assertions,"scope":scope}
     if target=="provider":
-        result["unregistered_caller_rejected"]=native.count("group1-provider-unregistered-caller=1")==1
+        result["unregistered_caller_rejected"]=provider_negative(native)
+        result["positive_domain_access_verified"]=False
         result["actual_callback_received"]=len(re.findall(r"^group1-provider-callback=1 domain=.* code=-?[0-9]+ count=-?[0-9]+$",native,re.M))==1
     return result
 
