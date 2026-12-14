@@ -96,6 +96,10 @@ while [ "$SECONDS" -lt "$deadline" ]; do
     else observed=1; break
     fi
   fi
+  if [ -f "$panel/local-destination-labels.json" ] && python3 -c 'import json,sys; sys.exit(0 if not json.load(open(sys.argv[1]))["passed"] else 1)' "$panel/local-destination-labels.json"; then
+    echo "group1-local-destination-unverified"
+    break
+  fi
   # An explicit terminal native error cannot become a success by waiting
   # another 15 minutes. Keep the actual diagnostics and fail this target.
   if [ "$SERVICE_TARGET" != account-keyboard ] && grep -q '^group1-failed=' "$native" 2>/dev/null; then
