@@ -2,7 +2,7 @@ name: Phase 7 original Settings offline route acceptance (no APK)
 on:
   push:
     branches: [stability-apple-services]
-    paths: ['phase7-lab/settings_probe.m', 'phase7-lab/stage_settings.py', 'phase7-lab/check_settings.py', 'phase7-lab/test_settings.py', 'phase7-lab/instrument_home.py', '.github/workflows/phase7-settings.yml']
+    paths: ['phase7-lab/settings_probe.m', 'phase7-lab/stage_settings.py', 'phase7-lab/check_settings.py', 'phase7-lab/test_settings.py', 'phase7-lab/instrument_home.py', 'phase7-lab/panel_capture.py', 'phase7-lab/test_panel_capture.py', '.github/workflows/phase7-settings.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -116,12 +116,14 @@ jobs:
           build/host/fwprep job -root "$root"
           install -D -m 0755 build/guest/account-startup "$root/usr/local/bin/account-startup"
           install -D -m 0755 build/guest/settings-probe "$root/usr/local/bin/settings-probe"
-          (cd "$GITHUB_WORKSPACE/phase7-lab"; python3 -m unittest -v test_settings.py test_offline_exec.py)
+          (cd "$GITHUB_WORKSPACE/phase7-lab"; python3 -m unittest -v test_settings.py test_offline_exec.py test_panel_capture.py)
           python3 "$GITHUB_WORKSPACE/phase7-lab/stage_settings.py" "$root" --disposable-offline > "$RUNNER_TEMP/settings-manifest.json"
           cp "$root/usr/local/share/idroid-phase7/account-startup.json" "$RUNNER_TEMP/account-manifest.json"
           rm -f "$root/private/var/idroid/home-ready" "$root/private/var/idroid/home-ready.part" "$root/private/var/tmp/phase7-home.log" "$root/private/var/tmp/phase7-settings.log" "$root/private/var/tmp/phase7-account-startup.log"
           probe="$root/private/var/tmp/phase7-settings.log"
           uid=$(id -u); gid=$(id -g); soft=$(ulimit -Sn); host_net=$(readlink /proc/self/ns/net)
+          panel="$RUNNER_TEMP/settings-panel"
+          mkdir -p "$panel"
           sudo unshare --net -- sh -ec '
             ip link set lo up
             test -z "$(ip -o link show | grep -v " lo:")"
@@ -130,11 +132,23 @@ jobs:
             ulimit -Sn "$4"
             exec setpriv --reuid="$1" --regid="$2" --init-groups --no-new-privs --reset-env -- sh -ec '"'"'
               python3 "$1" "$2" "$3"
-              exec "$4" --root "$5" --local-dns --log load,missing --only Preferences,settings-probe,SpringBoard,lsd,installd,accountsd --panel-port 0 /sbin/launchd
-            '"'"' sh "$7" "$1" "$5" "$3" "$6"
-          ' sh "$uid" "$gid" "$IK" "$soft" "$host_net" "$root" "$GITHUB_WORKSPACE/phase7-lab/offline_exec.py" > "$RUNNER_TEMP/settings-boot.log" 2>&1 &
+              python3 "$6" "$7" > "$7/receiver.log" 2>&1 &
+              echo $! > "$7/receiver.pid"
+              export IDROID_PANEL_BIND=127.0.0.1
+              exec "$4" --root "$5" --local-dns --log load,missing --only Preferences,settings-probe,SpringBoard,lsd,installd,accountsd,notifyd --panel-port 27042 /sbin/launchd
+            '"'"' sh "$7" "$1" "$5" "$3" "$6" "$8" "$9"
+          ' sh "$uid" "$gid" "$IK" "$soft" "$host_net" "$root" "$GITHUB_WORKSPACE/phase7-lab/offline_exec.py" "$GITHUB_WORKSPACE/phase7-lab/panel_capture.py" "$panel" > "$RUNNER_TEMP/settings-boot.log" 2>&1 &
           boot=$!
-          stop_guest() { dkill; wait "$boot" 2>/dev/null || true; }
+          stop_guest() {
+            if [ -f "$panel/receiver.pid" ]; then
+              reader=$(cat "$panel/receiver.pid")
+              if [[ "$reader" =~ ^[0-9]+$ ]] && [ -r "/proc/$reader/cmdline" ] && tr '\0' ' ' < "/proc/$reader/cmdline" | grep -Fq "$GITHUB_WORKSPACE/phase7-lab/panel_capture.py"; then
+                kill "$reader" 2>/dev/null || true
+              fi
+            fi
+            dkill
+            wait "$boot" 2>/dev/null || true
+          }
           trap 'stop_guest' EXIT
           found=0
           : > "$RUNNER_TEMP/settings-process.log"
@@ -161,6 +175,11 @@ jobs:
             cp "$root/private/var/tmp/phase7-home.log" "$RUNNER_TEMP/home-notification.log"
             cat "$RUNNER_TEMP/home-notification.log"
           fi
+          if [ -f "$panel/panel.json" ]; then cat "$panel/panel.json"; fi
+          python3 -c 'import json,sys; p=json.load(open(sys.argv[1])); assert p["frames"]>=1 and p["distinct_frames"]>=1' "$panel/panel.json" || status=1
+          grep -qx 'phase7-home-control-register=0' "$RUNNER_TEMP/home-notification.log" || status=1
+          grep -qx 'phase7-home-control-post=0' "$RUNNER_TEMP/home-notification.log" || status=1
+          grep -qx 'phase7-home-control=received' "$RUNNER_TEMP/home-notification.log" || status=1
           grep -qx 'phase7-home-notify-register=0' "$RUNNER_TEMP/home-notification.log" || status=1
           grep -qx 'phase7-home-event=received' "$RUNNER_TEMP/home-notification.log" || status=1
           grep -qx 'phase7-home-marker=written' "$RUNNER_TEMP/home-notification.log" || status=1
@@ -172,6 +191,9 @@ jobs:
         with:
           name: phase7-settings-results
           path: |
+            ${{ runner.temp }}/settings-panel/*.png
+            ${{ runner.temp }}/settings-panel/panel.json
+            ${{ runner.temp }}/settings-panel/receiver.log
             ${{ runner.temp }}/home-notification.log
             ${{ runner.temp }}/settings-manifest.json
             ${{ runner.temp }}/settings-boot.log
