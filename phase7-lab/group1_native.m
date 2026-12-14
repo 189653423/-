@@ -107,6 +107,12 @@ static int provider(int argc,char **argv) {
         printf("group1-provider-callback=1 domain=%s code=%ld count=%ld\n",
                error?error.domain.UTF8String:"none",(long)(error?error.code:0),
                (long)(domains?(NSInteger)domains.count:-1));
+        if(error && !domains && [error.domain isEqualToString:NSFileProviderErrorDomain] &&
+           error.code==NSFileProviderErrorProviderNotFound) {
+            // Expected possibility for this standalone unregistered CLI.
+            // Separate transport/error handling from positive domain access.
+            puts("group1-provider-unregistered-caller=1");
+        }
         if(error || !domains){puts("group1-provider-finished=0");exit(1);}
         puts("group1-provider-finished=1");
         exit(0);
