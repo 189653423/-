@@ -90,6 +90,25 @@ def stage(root,target):
             "Label":"dev.idroid.phase7.group1","UserName":"mobile","RunAtLoad":True,
             "ProcessType":"Background","ProgramArguments":argv,
             "StandardOutPath":LOG,"StandardErrorPath":LOG}
+    # Keep the already passing local Foundation/privacy and fileport-right
+    # regression in the same actual firmware run; do not rely on UI alone.
+    if target in ("files","contacts"):
+        probe="/usr/local/bin/local-services"
+        if not (root/probe.lstrip("/")).is_file():raise ValueError("missing local API binary")
+        label="dev.idroid.phase7.group1.local-"+target
+        log="/private/var/tmp/phase7-local-"+target+".log"
+        jobs["/System/Library/LaunchDaemons/"+label+".plist"]={
+            "Label":label,"UserName":"mobile","RunAtLoad":True,
+            "ProcessType":"Background","ProgramArguments":[probe,target],
+            "StandardOutPath":log,"StandardErrorPath":log}
+    probe="/usr/local/bin/fileport-capability-probe"
+    if not (root/probe.lstrip("/")).is_file():raise ValueError("missing fileport regression binary")
+    label="dev.idroid.phase7.group1.fileport"
+    jobs["/System/Library/LaunchDaemons/"+label+".plist"]={
+        "Label":label,"UserName":"mobile","RunAtLoad":True,
+        "ProcessType":"Background","ProgramArguments":[probe],
+        "StandardOutPath":"/private/var/tmp/phase7-fileport-capability.log",
+        "StandardErrorPath":"/private/var/tmp/phase7-fileport-capability.log"}
     write(root/CACHE,prepared)
     return {"target":target,"daemons":daemons,"accounts":manifest["account_jobs"],
             "scope":"original service scheduling and isolated functional checks; no credentials or cloud data"}
