@@ -54,15 +54,46 @@ def key_packet(usage,down):
     return struct.pack("<5I",KEY,7,usage,down,0)
 def key(sock,usage):
     sock.sendall(key_packet(usage,1));time.sleep(.08);sock.sendall(key_packet(usage,0));time.sleep(.15)
-def send_fifo(path):
-    try:fd=os.open(path,os.O_WRONLY|os.O_NONBLOCK|os.O_NOFOLLOW)
-    except OSError as e:
-        if e.errno in (errno.ENXIO,errno.ENOENT,errno.EAGAIN):return False
-        raise
-    try:
-        if not stat.S_ISFIFO(os.fstat(fd).st_mode):raise ValueError("not a FIFO")
-        return os.write(fd,b"GO\n")==3
-    finally:os.close(fd)
+class Control:
+    """One native request, only on the already isolated loopback namespace."""
+    def __init__(self,port=27049):
+        self.listener=socket.socket(socket.AF_INET,socket.SOCK_STREAM)
+        self.listener.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1)
+        self.listener.bind(("127.0.0.1",port))
+        self.listener.listen(2)
+        self.listener.setblocking(False)
+        self.peer=None
+        self.pending=b""
+        self.sent=False
+    def pump(self):
+        if self.sent:return
+        if self.peer is None:
+            try:self.peer,addr=self.listener.accept()
+            except BlockingIOError:return
+            if addr[0]!="127.0.0.1":
+                self.peer.close();self.peer=None;return
+            self.peer.setblocking(False)
+            self.pending=b""
+        try:part=self.peer.recv(64)
+        except BlockingIOError:return
+        if not part:
+            self.peer.close();self.peer=None;self.pending=b"";return
+        self.pending+=part
+        expected=b"IDROID-GROUP1\n"
+        if not expected.startswith(self.pending):
+            self.peer.close();self.peer=None;self.pending=b""
+    def send(self):
+        if self.sent or self.peer is None or self.pending!=b"IDROID-GROUP1\n":return False
+        self.peer.settimeout(2)
+        try:self.peer.sendall(b"GO\n")
+        except OSError:
+            self.peer.close();self.peer=None;self.pending=b"";return False
+        self.peer.close();self.peer=None;self.sent=True
+        return True
+    def close(self):
+        if self.peer is not None:self.peer.close()
+        self.listener.close()
+
 def field_pixels(frame):
     # Same field in actual original 1170x2532 manual form; omit leading
     # caret area. Positive insertion must change placeholder pixels broadly.
@@ -165,9 +196,11 @@ def tap(sock,directory,name,frame,xy,**extra):
     sock.sendall(struct.pack("<IIIff",TOUCH,0,2,x,y))
 
 class Journey:
-    def __init__(self,directory,root,target):
+    def __init__(self,directory,root,target,control=None):
         self.d=directory;self.target=target;self.ready=root/"private/var/idroid/home-ready"
-        self.fifo=root/"private/var/tmp/phase7-group1-launch.fifo"
+        self.control=control
+        self.home_idle=None
+        self.dead_since=None
         self.phase="home";self.since=time.monotonic();self.pid=None;self.attempts=0
         self.observed=False;self.baseline=None;self.before=None;self.last=None;self.confirm=0
         self.error_retried=False;self.ocr_used=False;self.done=False
@@ -185,17 +218,17 @@ class Journey:
         live=fresh_live(self.d);pid=stable_pid(self.d)
         if live and live.get("pid"):self.observed=True
         if self.target=="provider":
-            if self.phase=="home" and self.ready.is_file() and pid and send_fifo(self.fifo):
+            if self.phase=="home" and self.ready.is_file() and pid and self.control is not None and self.control.send():
                 self.pid=pid;save(self.d,"provider-trigger",frame,pid=pid);self.advance("provider-running")
             return
         if self.phase=="home":
             if not (self.ready.is_file() and on_home and live is not None and not live.get("pid")):
                 self.since=now;return
-            if elapsed<5:return
+            if elapsed<(25 if self.target=="account-keyboard" else 8):return
             if self.target=="account-keyboard":
                 self.attempts=1;tap(sock,self.d,"settings-tap-1",frame,(.619,.695),scores=home)
                 self.advance("settings-root")
-            elif send_fifo(self.fifo):
+            elif self.control is not None and self.control.send():
                 save(self.d,"launch-trigger",frame,home_scores=home);self.advance("app-root")
             return
         if self.target=="account-keyboard":
@@ -204,8 +237,15 @@ class Journey:
                 if pid and matches_settings(root):
                     self.pid=pid;tap(sock,self.d,"account-tap",frame,(.50,.245),scores=root,pid=pid)
                     self.advance("account-sheet")
-                elif not self.observed and self.attempts==1 and live is not None and not live.get("pid") and on_home and elapsed>=75:
-                    self.attempts=2;tap(sock,self.d,"settings-tap-2",frame,(.619,.695),scores=home);self.since=now
+                elif live is not None and not live.get("pid") and on_home:
+                    # A crashed or late launch can be retried only on a fresh
+                    # stable home layout with no active native Settings PID.
+                    if self.dead_since is None:self.dead_since=now
+                    if self.attempts<3 and elapsed>=75 and now-self.dead_since>=25:
+                        self.attempts+=1
+                        tap(sock,self.d,"settings-tap-"+str(self.attempts),frame,(.619,.695),scores=home)
+                        self.since=now;self.dead_since=None
+                else:self.dead_since=None
                 return
             if not pid or pid!=self.pid or elapsed<3:return
             if self.phase=="account-sheet":
@@ -281,7 +321,8 @@ class Journey:
 
 def capture(directory,root,target,seconds=850):
     directory.mkdir(parents=True,exist_ok=True)
-    j=Journey(directory,root,target);deadline=time.monotonic()+seconds
+    control=Control() if target!="account-keyboard" else None
+    j=Journey(directory,root,target,control);deadline=time.monotonic()+seconds
     last_saved=-1e9;last_digest=None;count=0
     while time.monotonic()<deadline:
         try:
@@ -292,6 +333,7 @@ def capture(directory,root,target,seconds=850):
                         item=record(sock)
                         if item:
                             w,h,seq,pixels=item;current=(w,h,seq,pixels,hashlib.sha256(pixels).hexdigest());count+=1
+                    if control:control.pump()
                     if current is None:continue
                     now=time.monotonic()
                     if current[-1]!=last_digest and now-last_saved>=2:
@@ -300,6 +342,7 @@ def capture(directory,root,target,seconds=850):
                     j.update(sock,current)
         except (OSError,EOFError) as e:
             print("panel-connection",type(e).__name__,str(e),flush=True);time.sleep(1)
+    if control:control.close()
     return 0 if j.done or j.phase=="provider-running" else 1
 
 if __name__=="__main__":
