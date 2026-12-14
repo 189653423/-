@@ -92,6 +92,12 @@ while [ "$SECONDS" -lt "$deadline" ]; do
     else observed=1; break
     fi
   fi
+  # An explicit terminal native error cannot become a success by waiting
+  # another 15 minutes. Keep the actual diagnostics and fail this target.
+  if [ "$SERVICE_TARGET" != account-keyboard ] && grep -q '^group1-failed=' "$native" 2>/dev/null; then
+    echo "group1-native-terminal-error"
+    break
+  fi
   sleep 1
 done
 stop_guest
