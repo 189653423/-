@@ -225,6 +225,7 @@ jobs:
           path: |
             ${{ runner.temp }}/settings-panel/*.png
             ${{ runner.temp }}/settings-panel/tap.json
+            ${{ runner.temp }}/settings-panel/latest.json
             ${{ runner.temp }}/settings-panel/ui-panel.json
             ${{ runner.temp }}/settings-panel/receiver.log
             ${{ runner.temp }}/socket-state.log
