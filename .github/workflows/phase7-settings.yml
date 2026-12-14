@@ -1,0 +1,175 @@
+name: Phase 7 original Settings offline route acceptance (no APK)
+on:
+  push:
+    branches: [stability-apple-services]
+    paths: ['phase7-lab/settings_probe.m', 'phase7-lab/stage_settings.py', 'phase7-lab/check_settings.py', 'phase7-lab/test_settings.py', '.github/workflows/phase7-settings.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: phase7-settings-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  NDK_VERSION: 29.0.14206865
+  IPSW_URL: https://updates.cdn-apple.com/2026FallFCS/c88fcdd7-5c0b-4f57-81f3-42fc081327fc/iPhone14,7_27.2.1_24B156_Restore.ipsw
+jobs:
+  kernel:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - run: bash staging/materialize.sh "$RUNNER_TEMP/idroid-src"
+      - name: Local Unix datagram saturation regression
+        run: |
+          cd internet-lab
+          g++ -std=c++20 -O2 -Wall -Wextra -Werror -fsanitize=undefined -fno-sanitize-recover=all unix_dgram_write_test.cpp -o "$RUNNER_TEMP/unix-dgram-test"
+          "$RUNNER_TEMP/unix-dgram-test"
+      - name: Build ARM64 kernel
+        run: |
+          cd "$RUNNER_TEMP/idroid-src"
+          export ANDROID_NDK="$ANDROID_HOME/ndk/$NDK_VERSION"
+          if [ ! -d "$ANDROID_NDK" ]; then "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;$NDK_VERSION"; fi
+          scripts/build.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: phase7-settings-kernel
+          path: ${{ runner.temp }}/idroid-src/build/android/ikernel
+          if-no-files-found: error
+  guest-binaries:
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - run: bash staging/materialize.sh "$RUNNER_TEMP/idroid-src"
+      - name: Build unprivileged Settings probe and normal guest services
+        run: |
+          set -euxo pipefail
+          cd "$RUNNER_TEMP/idroid-src"
+          mkdir -p build/guest
+          xcrun --sdk iphoneos clang -arch arm64e -miphoneos-version-min=16.0 -O1 -fobjc-arc -Wall -Wextra -framework Foundation -framework CoreServices "$GITHUB_WORKSPACE/phase7-lab/settings_probe.m" -o build/guest/settings-probe
+          xcrun --sdk iphoneos clang -arch arm64e -miphoneos-version-min=16.0 -O1 -fobjc-arc -framework Foundation "$GITHUB_WORKSPACE/phase7-lab/account_startup.m" -o build/guest/account-startup
+          scripts/build-dns.sh
+          scripts/build-installer.sh
+          cp build/guest-dns/idroid-dns build/guest/
+          cp build/guest-installer/idroid-installd build/guest/
+          # No private entitlement signing of settings-probe.
+      - uses: actions/upload-artifact@v4
+        with:
+          name: phase7-settings-guest
+          path: ${{ runner.temp }}/idroid-src/build/guest/
+          if-no-files-found: error
+  execute:
+    needs: [kernel, guest-binaries]
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    env:
+      IDROID_TARGET: local
+    steps:
+      - uses: actions/checkout@v4
+      - run: bash staging/materialize.sh "$RUNNER_TEMP/idroid-src"
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26.0'
+          cache: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: phase7-settings-kernel
+          path: ${{ runner.temp }}/idroid-src/build/android
+      - uses: actions/download-artifact@v4
+        with:
+          name: phase7-settings-guest
+          path: ${{ runner.temp }}/idroid-src/build/guest
+      - name: Set local runtime path
+        run: echo "IDROID_LOCAL_DIR=$RUNNER_TEMP/idroid-local" >> "$GITHUB_ENV"
+      - name: Reclaim unused SDK space on disposable ARM64 runner
+        run: |
+          df -h /
+          for dir in /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/share/boost /usr/local/share/powershell /opt/hostedtoolcache/CodeQL; do
+            if [ -d "$dir" ]; then sudo du -sh "$dir"; sudo rm -rf -- "$dir"; fi
+          done
+          if command -v docker >/dev/null; then sudo docker image prune -af || true; fi
+          df -h /
+      - name: Prepare real firmware as upstream CI does
+        run: |
+          set -euxo pipefail
+          cd "$RUNNER_TEMP/idroid-src"
+          mkdir -p "$IDROID_LOCAL_DIR"
+          df -h "$IDROID_LOCAL_DIR"
+          test "$(df --output=avail -BG "$IDROID_LOCAL_DIR" | tail -1 | tr -dc 0-9)" -ge 40
+          chmod 755 build/android/ikernel build/guest/*
+          scripts/build-fwprep.sh host
+          curl -fsSL --retry 5 --retry-all-errors -C - -o "$IDROID_LOCAL_DIR/fw.ipsw" "$IPSW_URL"
+          build/host/fwprep install -local-ipsw -firmware "$IDROID_LOCAL_DIR/firmware" -root "$IDROID_LOCAL_DIR/root" -ikernel "$PWD/build/android/ikernel" < "$IDROID_LOCAL_DIR/fw.ipsw" 2>&1 | grep -v '^progress ' | tail -60
+          rm -f "$IDROID_LOCAL_DIR/fw.ipsw"
+      - name: Boot original Settings with no external network or credentials
+        run: |
+          set -euxo pipefail
+          cd "$RUNNER_TEMP/idroid-src"
+          root="$IDROID_LOCAL_DIR/root"
+          . scripts/device.sh
+          dkill
+          dput build/android/ikernel "$IK"
+          install -D -m 0755 build/guest/idroid-dns "$root/usr/libexec/idroid-dns"
+          install -D -m 0755 build/guest/idroid-installd "$root/usr/libexec/idroid-installd"
+          scripts/prepare-data.sh
+          build/host/fwprep job -root "$root"
+          install -D -m 0755 build/guest/account-startup "$root/usr/local/bin/account-startup"
+          install -D -m 0755 build/guest/settings-probe "$root/usr/local/bin/settings-probe"
+          (cd "$GITHUB_WORKSPACE/phase7-lab"; python3 -m unittest -v test_settings.py test_offline_exec.py)
+          python3 "$GITHUB_WORKSPACE/phase7-lab/stage_settings.py" "$root" --disposable-offline > "$RUNNER_TEMP/settings-manifest.json"
+          cp "$root/usr/local/share/idroid-phase7/account-startup.json" "$RUNNER_TEMP/account-manifest.json"
+          rm -f "$root/private/var/idroid/home-ready" "$root/private/var/tmp/phase7-settings.log" "$root/private/var/tmp/phase7-account-startup.log"
+          probe="$root/private/var/tmp/phase7-settings.log"
+          uid=$(id -u); gid=$(id -g); soft=$(ulimit -Sn); host_net=$(readlink /proc/self/ns/net)
+          sudo unshare --net -- sh -ec '
+            ip link set lo up
+            test -z "$(ip -o link show | grep -v " lo:")"
+            test -z "$(ip route show default)"
+            test -z "$(ip -6 route show default)"
+            ulimit -Sn "$4"
+            exec setpriv --reuid="$1" --regid="$2" --init-groups --no-new-privs --reset-env -- sh -ec '"'"'
+              python3 "$1" "$2" "$3"
+              exec "$4" --root "$5" --local-dns --log load,missing --only Preferences,settings-probe,SpringBoard,lsd,installd,accountsd --panel-port 0 /sbin/launchd
+            '"'"' sh "$7" "$1" "$5" "$3" "$6"
+          ' sh "$uid" "$gid" "$IK" "$soft" "$host_net" "$root" "$GITHUB_WORKSPACE/phase7-lab/offline_exec.py" > "$RUNNER_TEMP/settings-boot.log" 2>&1 &
+          boot=$!
+          stop_guest() { dkill; wait "$boot" 2>/dev/null || true; }
+          trap 'stop_guest' EXIT
+          found=0
+          : > "$RUNNER_TEMP/settings-process.log"
+          for i in $(seq 1 420); do
+            if ! kill -0 "$boot" 2>/dev/null; then break; fi
+            for pid in $(pgrep -x Preferences || true); do
+              exe=$(readlink "/proc/$pid/exe" 2>/dev/null || true)
+              net=$(readlink "/proc/$pid/ns/net" 2>/dev/null || true)
+              if [ "$exe" = "$IK" ] && [ -n "$net" ] && [ "$net" != "$host_net" ]; then
+                printf 'Preferences pid=%s guest-executable=1 guest-netns=1\n' "$pid" > "$RUNNER_TEMP/settings-process.log"
+                found=1
+              fi
+            done
+            if [ "$found" = 1 ] && grep -qx 'settings-probe-finished' "$probe" 2>/dev/null; then break; fi
+            if grep -q '^settings-failed=' "$probe" 2>/dev/null; then break; fi
+            sleep 1
+          done
+          stop_guest
+          trap - EXIT
+          if [ -f "$probe" ]; then cp "$probe" "$RUNNER_TEMP/settings-probe.log"; cat "$RUNNER_TEMP/settings-probe.log"; fi
+          if [ -f "$root/private/var/tmp/phase7-account-startup.log" ]; then cp "$root/private/var/tmp/phase7-account-startup.log" "$RUNNER_TEMP/account-startup.log"; fi
+          status=0
+          python3 "$GITHUB_WORKSPACE/phase7-lab/check_account_startup.py" "$RUNNER_TEMP/account-manifest.json" "$RUNNER_TEMP/settings-boot.log" "$RUNNER_TEMP/account-startup.log" | tee "$RUNNER_TEMP/account-results.json" || status=1
+          python3 "$GITHUB_WORKSPACE/phase7-lab/check_settings.py" "$RUNNER_TEMP/settings-manifest.json" "$RUNNER_TEMP/settings-boot.log" "$RUNNER_TEMP/settings-probe.log" "$RUNNER_TEMP/settings-process.log" | tee "$RUNNER_TEMP/settings-results.json" || status=1
+          test "$status" = 0
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: phase7-settings-results
+          path: |
+            ${{ runner.temp }}/settings-manifest.json
+            ${{ runner.temp }}/settings-boot.log
+            ${{ runner.temp }}/settings-probe.log
+            ${{ runner.temp }}/settings-process.log
+            ${{ runner.temp }}/settings-results.json
+            ${{ runner.temp }}/account-manifest.json
+            ${{ runner.temp }}/account-startup.log
+            ${{ runner.temp }}/account-results.json
+          if-no-files-found: warn
