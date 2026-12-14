@@ -1,0 +1,241 @@
+name: Phase 7 ordinary Settings bundle launch and scene survival (no APK)
+on:
+  push:
+    branches: [stability-apple-services]
+    paths: ['phase7-lab/settings_normal.m', '.github/workflows/phase7-settings-normal.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: phase7-settings-normal-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  NDK_VERSION: 29.0.14206865
+  IPSW_URL: https://updates.cdn-apple.com/2026FallFCS/c88fcdd7-5c0b-4f57-81f3-42fc081327fc/iPhone14,7_27.2.1_24B156_Restore.ipsw
+jobs:
+  kernel:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - run: bash staging/materialize.sh "$RUNNER_TEMP/idroid-src"
+      - name: Local Unix datagram saturation regression
+        run: |
+          cd internet-lab
+          g++ -std=c++20 -O2 -Wall -Wextra -Werror -fsanitize=undefined -fno-sanitize-recover=all unix_dgram_write_test.cpp -o "$RUNNER_TEMP/unix-dgram-test"
+          "$RUNNER_TEMP/unix-dgram-test"
+      - name: Build ARM64 kernel
+        run: |
+          cd "$RUNNER_TEMP/idroid-src"
+          export ANDROID_NDK="$ANDROID_HOME/ndk/$NDK_VERSION"
+          if [ ! -d "$ANDROID_NDK" ]; then "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;$NDK_VERSION"; fi
+          python3 "$GITHUB_WORKSPACE/phase7-lab/socket_identity_patch.py" "$PWD"
+          python3 "$GITHUB_WORKSPACE/phase7-lab/fileport_relay_patch.py" "$PWD"
+          scripts/build.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: phase7-settings-normal-kernel
+          path: ${{ runner.temp }}/idroid-src/build/android/ikernel
+          if-no-files-found: error
+  guest-binaries:
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - run: bash staging/materialize.sh "$RUNNER_TEMP/idroid-src"
+      - name: Build unprivileged Settings probe and normal guest services
+        run: |
+          set -euxo pipefail
+          cd "$RUNNER_TEMP/idroid-src"
+          mkdir -p build/guest
+          xcrun --sdk iphoneos clang -arch arm64e -miphoneos-version-min=16.0 -O1 -fobjc-arc -Wall -Wextra -framework Foundation -framework CoreServices "$GITHUB_WORKSPACE/phase7-lab/settings_normal.m" -o build/guest/settings-probe
+          xcrun --sdk iphoneos clang -arch arm64e -miphoneos-version-min=16.0 -O1 -fobjc-arc -framework Foundation "$GITHUB_WORKSPACE/phase7-lab/account_startup.m" -o build/guest/account-startup
+          xcrun --sdk iphoneos clang -arch arm64e -miphoneos-version-min=16.0 -O1 -Wall -Wextra "$GITHUB_WORKSPACE/phase7-lab/socket_identity_probe.c" -o build/guest/socket-identity-probe
+          scripts/build-dns.sh
+          python3 "$GITHUB_WORKSPACE/phase7-lab/instrument_home.py" "$PWD"
+          scripts/build-installer.sh
+          cp build/guest-dns/idroid-dns build/guest/
+          cp build/guest-installer/idroid-installd build/guest/
+          # No private entitlement signing of settings-probe.
+      - uses: actions/upload-artifact@v4
+        with:
+          name: phase7-settings-normal-guest
+          path: ${{ runner.temp }}/idroid-src/build/guest/
+          if-no-files-found: error
+  execute:
+    needs: [kernel, guest-binaries]
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    env:
+      IDROID_TARGET: local
+    steps:
+      - uses: actions/checkout@v4
+      - run: bash staging/materialize.sh "$RUNNER_TEMP/idroid-src"
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26.0'
+          cache: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: phase7-settings-normal-kernel
+          path: ${{ runner.temp }}/idroid-src/build/android
+      - uses: actions/download-artifact@v4
+        with:
+          name: phase7-settings-normal-guest
+          path: ${{ runner.temp }}/idroid-src/build/guest
+      - name: Set local runtime path
+        run: echo "IDROID_LOCAL_DIR=$RUNNER_TEMP/idroid-local" >> "$GITHUB_ENV"
+      - name: Reclaim unused SDK space on disposable ARM64 runner
+        run: |
+          df -h /
+          for dir in /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/share/boost /usr/local/share/powershell /opt/hostedtoolcache/CodeQL; do
+            if [ -d "$dir" ]; then sudo du -sh "$dir"; sudo rm -rf -- "$dir"; fi
+          done
+          if command -v docker >/dev/null; then sudo docker image prune -af || true; fi
+          df -h /
+      - name: Prepare real firmware as upstream CI does
+        run: |
+          set -euxo pipefail
+          cd "$RUNNER_TEMP/idroid-src"
+          mkdir -p "$IDROID_LOCAL_DIR"
+          df -h "$IDROID_LOCAL_DIR"
+          test "$(df --output=avail -BG "$IDROID_LOCAL_DIR" | tail -1 | tr -dc 0-9)" -ge 40
+          chmod 755 build/android/ikernel build/guest/*
+          scripts/build-fwprep.sh host
+          curl -fsSL --retry 5 --retry-all-errors -C - -o "$IDROID_LOCAL_DIR/fw.ipsw" "$IPSW_URL"
+          build/host/fwprep install -local-ipsw -firmware "$IDROID_LOCAL_DIR/firmware" -root "$IDROID_LOCAL_DIR/root" -ikernel "$PWD/build/android/ikernel" < "$IDROID_LOCAL_DIR/fw.ipsw" 2>&1 | grep -v '^progress ' | tail -60
+          rm -f "$IDROID_LOCAL_DIR/fw.ipsw"
+      - name: Open original Settings by ordinary application launch offline
+        run: |
+          set -euxo pipefail
+          cd "$RUNNER_TEMP/idroid-src"
+          root="$IDROID_LOCAL_DIR/root"
+          . scripts/device.sh
+          dkill
+          dput build/android/ikernel "$IK"
+          install -D -m 0755 build/guest/idroid-dns "$root/usr/libexec/idroid-dns"
+          install -D -m 0755 build/guest/idroid-installd "$root/usr/libexec/idroid-installd"
+          scripts/prepare-data.sh
+          build/host/fwprep job -root "$root"
+          install -D -m 0755 build/guest/account-startup "$root/usr/local/bin/account-startup"
+          install -D -m 0755 build/guest/settings-probe "$root/usr/local/bin/settings-probe"
+          install -D -m 0755 build/guest/socket-identity-probe "$root/usr/local/bin/socket-identity-probe"
+          timeout 25 "$IK" --root "$root" --local-dns --panel-port 0 /usr/local/bin/socket-identity-probe local > "$RUNNER_TEMP/socket-state.log" 2>&1 || true
+          cat "$RUNNER_TEMP/socket-state.log"
+          (cd "$GITHUB_WORKSPACE/phase7-lab"; python3 -m unittest -v test_settings.py test_offline_exec.py test_panel_capture.py)
+          python3 "$GITHUB_WORKSPACE/phase7-lab/stage_settings.py" "$root" --disposable-offline > "$RUNNER_TEMP/settings-manifest.json"
+          cp "$root/usr/local/share/idroid-phase7/account-startup.json" "$RUNNER_TEMP/account-manifest.json"
+          rm -f "$root/private/var/idroid/home-ready" "$root/private/var/idroid/home-ready.part" "$root/private/var/tmp/phase7-home.log" "$root/private/var/tmp/phase7-settings.log" "$root/private/var/tmp/phase7-account-startup.log"
+          rm -f "$root/private/var/tmp/phase7-socket-activation.log" "$root/private/var/tmp/phase7-activation.sock"
+          # Replace only our own diagnostic job's argv; ordinary launch only.
+          PYTHONPATH="$GITHUB_WORKSPACE/phase7-lab" python3 -c 'from pathlib import Path; import sys; from stage_accounts_api import CACHE,read,write; from stage_settings import LABEL; p=Path(sys.argv[1])/CACHE; d=read(p); jobs=d["LaunchDaemons"]; found=[j for j in jobs.values() if isinstance(j,dict) and j.get("Label")==LABEL]; assert len(found)==1; found[0]["ProgramArguments"]=["/usr/local/bin/settings-probe"]; write(p,d)' "$root"
+          probe="$root/private/var/tmp/phase7-settings.log"
+          uid=$(id -u); gid=$(id -g); soft=$(ulimit -Sn); host_net=$(readlink /proc/self/ns/net)
+          panel="$RUNNER_TEMP/settings-panel"
+          mkdir -p "$panel"
+          sudo unshare --net -- sh -ec '
+            ip link set lo up
+            test -z "$(ip -o link show | grep -v " lo:")"
+            test -z "$(ip route show default)"
+            test -z "$(ip -6 route show default)"
+            ulimit -Sn "$4"
+            exec setpriv --reuid="$1" --regid="$2" --init-groups --no-new-privs --reset-env -- sh -ec '"'"'
+              python3 "$1" "$2" "$3"
+              python3 "$6" "$7" > "$7/receiver.log" 2>&1 &
+              echo $! > "$7/receiver.pid"
+              export IDROID_PANEL_BIND=127.0.0.1
+              exec "$4" --root "$5" --local-dns --log load,missing --only lockdownd,socket-identity-probe,SpringBoard,Preferences --panel-port 27042 /sbin/launchd
+            '"'"' sh "$7" "$1" "$5" "$3" "$6" "$8" "$9"
+          ' sh "$uid" "$gid" "$IK" "$soft" "$host_net" "$root" "$GITHUB_WORKSPACE/phase7-lab/offline_exec.py" "$GITHUB_WORKSPACE/phase7-lab/panel_capture.py" "$panel" > "$RUNNER_TEMP/settings-boot.log" 2>&1 &
+          boot=$!
+          stop_guest() {
+            if [ -f "$panel/receiver.pid" ]; then
+              reader=$(cat "$panel/receiver.pid")
+              if [[ "$reader" =~ ^[0-9]+$ ]] && [ -r "/proc/$reader/cmdline" ] && tr '\0' ' ' < "/proc/$reader/cmdline" | grep -Fq "$GITHUB_WORKSPACE/phase7-lab/panel_capture.py"; then
+                kill "$reader" 2>/dev/null || true
+              fi
+            fi
+            dkill
+            wait "$boot" 2>/dev/null || true
+          }
+          trap 'stop_guest' EXIT
+          live_pid=""
+          consecutive=0
+          : > "$RUNNER_TEMP/settings-process.log"
+          for i in $(seq 1 420); do
+            if ! kill -0 "$boot" 2>/dev/null; then break; fi
+            current=""
+            if grep -qx "normal-bundle-request=com.apple.Preferences" "$probe" 2>/dev/null; then
+              for pid in $(pgrep -x Preferences || true); do
+                exe=$(readlink "/proc/$pid/exe" 2>/dev/null || true)
+                net=$(readlink "/proc/$pid/ns/net" 2>/dev/null || true)
+                if [ "$exe" = "$IK" ] && [ -n "$net" ] && [ "$net" != "$host_net" ]; then
+                  current=$pid
+                  break
+                fi
+              done
+            fi
+            if [ -n "$current" ]; then
+              if [ "$current" = "$live_pid" ]; then consecutive=$((consecutive+1)); else consecutive=1; fi
+              live_pid=$current
+              printf 'Preferences pid=%s guest-executable=1 guest-netns=1 consecutive=%s\n' "$current" "$consecutive" >> "$RUNNER_TEMP/settings-process.log"
+            else
+              live_pid=""
+              consecutive=0
+            fi
+            # Longer than the observed 19.84-second scene watchdog.
+            if [ "$consecutive" -ge 35 ] && [ -f "$panel/panel.json" ]; then break; fi
+            sleep 1
+          done
+          stop_guest
+          trap - EXIT
+          if [ -f "$probe" ]; then cp "$probe" "$RUNNER_TEMP/settings-probe.log"; cat "$probe"; fi
+          if [ -f "$root/private/var/tmp/phase7-account-startup.log" ]; then cp "$root/private/var/tmp/phase7-account-startup.log" "$RUNNER_TEMP/account-startup.log"; fi
+          status=0
+          if [ -f "$root/private/var/tmp/phase7-socket-activation.log" ]; then
+            cp "$root/private/var/tmp/phase7-socket-activation.log" "$RUNNER_TEMP/socket-activation.log"
+            cat "$RUNNER_TEMP/socket-activation.log"
+          fi
+          grep -qx 'socket-state=pass' "$RUNNER_TEMP/socket-state.log" || status=1
+          grep -qx 'activation=pass' "$RUNNER_TEMP/socket-activation.log" || status=1
+          grep -qx 'activation-native-payload=1' "$RUNNER_TEMP/socket-activation.log" || status=1
+          grep -qx 'invalid-fileport-rejected=1' "$RUNNER_TEMP/socket-activation.log" || status=1
+          if [ -f "$root/private/var/tmp/phase7-home.log" ]; then
+            cp "$root/private/var/tmp/phase7-home.log" "$RUNNER_TEMP/home-notification.log"
+            cat "$RUNNER_TEMP/home-notification.log"
+          fi
+          grep -qx 'normal-bundle-returned=1' "$RUNNER_TEMP/settings-probe.log" || status=1
+          if [ -f "$panel/panel.json" ]; then cat "$panel/panel.json"; fi
+          python3 -c 'import json,sys; p=json.load(open(sys.argv[1])); assert p["distinct_frames"]>=2' "$panel/panel.json" || status=1
+          test "$consecutive" -ge 35 || status=1
+          grep -q '^exec /Applications/Preferences.app/Preferences: dyld ' "$RUNNER_TEMP/settings-boot.log" || status=1
+          if grep -F 'scene-create watchdog transgression' "$RUNNER_TEMP/settings-boot.log" | grep -Fq 'com.apple.Preferences'; then status=1; fi
+          grep -qx 'phase7-home-control-register=0' "$RUNNER_TEMP/home-notification.log" || status=1
+          grep -qx 'phase7-home-control-post=0' "$RUNNER_TEMP/home-notification.log" || status=1
+          grep -qx 'phase7-home-control=received' "$RUNNER_TEMP/home-notification.log" || status=1
+          grep -qx 'phase7-home-notify-register=0' "$RUNNER_TEMP/home-notification.log" || status=1
+          grep -qx 'phase7-home-event=received' "$RUNNER_TEMP/home-notification.log" || status=1
+          grep -qx 'phase7-home-marker=written' "$RUNNER_TEMP/home-notification.log" || status=1
+          python3 "$GITHUB_WORKSPACE/phase7-lab/check_account_startup.py" "$RUNNER_TEMP/account-manifest.json" "$RUNNER_TEMP/settings-boot.log" "$RUNNER_TEMP/account-startup.log" | tee "$RUNNER_TEMP/account-results.json" || status=1
+          printf 'normal-bundle-scene-candidate=%s; consecutive-process-samples=%s; account-screen-and-login-not-verified\n' "$status" "$consecutive" | tee "$RUNNER_TEMP/settings-ui-status.txt"
+          test "$status" = 0
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: phase7-settings-normal-results
+          path: |
+            ${{ runner.temp }}/settings-panel/*.png
+            ${{ runner.temp }}/settings-panel/panel.json
+            ${{ runner.temp }}/settings-probe.log
+            ${{ runner.temp }}/settings-panel/receiver.log
+            ${{ runner.temp }}/socket-state.log
+            ${{ runner.temp }}/socket-activation.log
+            ${{ runner.temp }}/home-notification.log
+            ${{ runner.temp }}/settings-manifest.json
+            ${{ runner.temp }}/settings-boot.log
+            ${{ runner.temp }}/settings-process.log
+            ${{ runner.temp }}/settings-ui-status.txt
+            ${{ runner.temp }}/account-manifest.json
+            ${{ runner.temp }}/account-startup.log
+            ${{ runner.temp }}/account-results.json
+          if-no-files-found: warn
