@@ -13,6 +13,7 @@ from panel_services import settings_scores,matches_settings,save_json
 from panel_service_keyboard import sheet_scores,matches_sheet,form_scores,matches_form,fresh_live,stable_pid
 
 from group1_observations import browse_location,typed_text,StableObservation
+from group1_contract import destination_header,parse_destination
 
 KEY=0x594b4449
 # Actual original scanouts: QuickPath 16725804735, Contacts 16719219456,
@@ -184,43 +185,6 @@ def footer_columns(frame):
                 if max(rgb)<155:n+=1
         counts.append(n)
     return counts
-
-def destination_header(frame):
-    # A title in the real upper navigation region, not a centered error or
-    # white transition. Track the stable region separately from the clock.
-    w,h,_,p,_=frame
-    y0,y1=round(.085*h),round(.23*h)
-    x0,x1=round(.03*w),round(.90*w)
-    dark=0;rows=0
-    digest=hashlib.sha256()
-    for y in range(y0,y1,4):
-        row=p[4*(y*w+x0):4*(y*w+x1):4]
-        n=sum(v<90 for v in row)
-        dark+=n
-        rows+=n>=10
-        digest.update(row)
-    return digest.hexdigest() if rows>=8 and dark>=120 else None
-
-def parse_destination(raw,w,h):
-    groups={}
-    for row in csv.DictReader(io.StringIO(raw),delimiter="\t"):
-        if row.get("level")!="5" or not row.get("text","").strip():continue
-        try:
-            if float(row["conf"])<60:continue
-            k=tuple(row[x] for x in ("block_num","par_num","line_num"))
-            groups.setdefault(k,[]).append((row["text"],int(row["top"]),int(row["height"])))
-        except (ValueError,KeyError):continue
-    lines=[]
-    for words in groups.values():
-        label=" ".join(x[0] for x in words).casefold()
-        y=(min(x[1] for x in words)+max(x[1]+x[2] for x in words))/2/h
-        lines.append((label,y))
-    # Positive proof requires a real local title and a meaningful local
-    # listing/explicit empty state, not just a changed image or a toolbar.
-    title=any(label=="on my iphone" and .04<y<.24 for label,y in lines)
-    errors=any(any(x in label for x in ("content unavailable","try again","unknown error","could not be displayed")) for label,_ in lines)
-    listing=any(label in ("no items","no files","fitness") and .20<y<.90 for label,y in lines)
-    return {"title":title,"listing":listing,"error":errors,"passed":title and listing and not errors,"lines":[[x,round(y,4)] for x,y in lines]}
 
 def verify_destination_once(frame,directory):
     # No reference exists for this previously unseen destination, and the
