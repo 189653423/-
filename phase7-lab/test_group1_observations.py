@@ -70,7 +70,7 @@ class JourneyReplayTests(unittest.TestCase):
         j=panel.Journey(Path("/unused"),Path("/unused"),"account-keyboard")
         j.phase="typed-a";j.since=0;j.pid=123;j.baseline=panel.field_pixels(fixture(TEXT_EMPTY))
         sock=Mock();wrong=fixture(TEXT_ABC);right=fixture(TEXT_A)
-        with patch.object(panel,"fresh_live",return_value={"pid":123}),patch.object(panel,"stable_pid",return_value=123),patch.object(panel,"home_scores",return_value=[100]*3),patch.object(panel,"matches_home",return_value=False),patch.object(panel,"settings_scores",return_value=[100]*4),patch.object(panel,"save"),patch.object(panel,"key") as key,patch.object(panel.time,"monotonic",return_value=10):
+        with patch.object(panel,"fresh_live",return_value={"pid":123}),patch.object(panel,"stable_pid",return_value=123),patch.object(panel,"home_scores",return_value=[100]*3),patch.object(panel,"matches_home",return_value=False),patch.object(panel,"settings_scores",return_value=[100]*4),patch.object(panel,"save"),patch.object(panel,"key") as key,patch.object(panel,"difference",return_value=2.0),patch.object(panel.time,"monotonic",return_value=10):
             j.update(sock,wrong);key.assert_not_called()
             self.assertEqual(j.phase,"typed-a")
             j.update(sock,right)
