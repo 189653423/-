@@ -4,7 +4,8 @@ import hashlib,json,re,struct,sys,zlib
 from pathlib import Path
 from check_local_services import check as check_local
 from group1_panel import (SIZE,CONTACTS,FILES_ERROR,RECENTS,TUTORIAL,
-                         match,field_pixels,difference,observed_keyboard,ERROR_BACK,score)
+                         match,field_pixels,difference,observed_keyboard,ERROR_BACK,score,parse_destination,destination_header)
+from group1_observations import browse_location,typed_text
 from panel_service_keyboard import matches_form,form_scores
 
 def read_frame(directory,name):
@@ -72,6 +73,7 @@ def check(directory,target,app_path,pid,post):
             abc,bframe=read_frame(p,"typed-abc")
             add("actual-empty-form",matches_form(form_scores(*base[:2],base[3])) and not match(base,TUTORIAL))
             add("actual-native-keyboard-layout",observed_keyboard(sframe) is not None)
+            add("exact-native-input-text",typed_text(base)=="" and typed_text(aframe)=="a" and typed_text(bframe)=="abc" and typed_text(terminal)=="")
             add("same-input-pid",all(x["pid"]==int(pid) for x in (empty,soft,a,abc)))
             add("software-insertion",difference(field_pixels(base),field_pixels(aframe))>=1.2)
             add("hardware-insertion",difference(field_pixels(aframe),field_pixels(bframe))>=.3)
@@ -89,17 +91,15 @@ def check(directory,target,app_path,pid,post):
                 add("actual-contacts-empty-list",match(terminal,CONTACTS))
                 scope="native Contacts stable empty-list UI and authorization-status API; no contacts data access"
             else:
-                browse,_=read_frame(p,"files-browse")
                 loc,lframe=read_frame(p,"local-location-tap")
-                if (p/"files-error-back.json").is_file():
-                    back,bframe=read_frame(p,"files-error-back")
-                    add("actual-parent-navigation",back["pid"]==int(pid) and match(bframe,FILES_ERROR) and score(bframe,ERROR_BACK,.004,.004)<=12)
-                else:
-                    recents,rframe=read_frame(p,"files-recents")
-                    add("actual-parent-navigation",match(rframe,RECENTS) and min(recents["footer_dark_counts"])>=16)
-                add("actual-local-location-label",loc["label"]=="On My iPhone")
-                add("changed-local-screen",terminal[-1]!=lframe[-1] and not match(terminal,RECENTS) and not match(terminal,FILES_ERROR))
-                scope="native Files local-location navigation candidate plus local Foundation CRUD; inspect final screenshot; no cloud sync or GUI CRUD proof"
+                before=browse_location(lframe)
+                add("actual-browse-and-local-row",before is not None and loc["pid"]==int(pid) and tuple((loc["x"],loc["y"]))==before[0] and loc["browse_scores"]==before[1])
+                local_frame,dframe=read_frame(p,"local-destination")
+                add("actual-destination-frame",local_frame["pid"]==int(pid) and dframe[-1]==terminal[-1] and destination_header(dframe) is not None)
+                labels=parse_destination((p/"local-destination.tsv").read_text(),*SIZE)
+                add("actual-local-destination-labels",labels["passed"] and report["local_labels"]==labels)
+                add("changed-local-screen",terminal[-1]!=lframe[-1] and not match(terminal,RECENTS) and not match(terminal,FILES_ERROR) and browse_location(terminal) is None)
+                scope="native Files local location and meaningful listing plus local Foundation CRUD; not GUI CRUD or cloud synchronization"
     result={"target":target,"passed":all(assertions.values()),"assertions":assertions,"scope":scope}
     if target=="provider":
         result["unregistered_caller_rejected"]=native.count("group1-provider-unregistered-caller=1")==1
