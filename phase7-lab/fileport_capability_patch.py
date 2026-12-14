@@ -10,6 +10,12 @@ import sys
 from fileport_relay_patch import edit
 
 def apply(root):
+    # A fileport is a dynamically owned send-right handle, not a task's
+    # permanent special port. Last-right deallocation must release its Mach
+    # name. The retained host fd/table slot still needs separate reclamation.
+    edit(root,"kernel/ipc.cpp",
+         "k == mig::Kobj::kVoucher || k == mig::Kobj::kEventlink || k == mig::Kobj::kTaskIdentityToken;",
+         "k == mig::Kobj::kVoucher || k == mig::Kobj::kEventlink || k == mig::Kobj::kTaskIdentityToken ||\n         k == mig::Kobj::kFileport;")
     edit(root,"kernel/bsd_misc.cpp",
          """  if (ipc::kobject_of(name, &idx) != mig::Kobj::kFileport) return Sys::fail(d::EINVAL_);
   FileportTable* t = fileports();
