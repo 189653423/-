@@ -3,8 +3,6 @@
 import argparse
 import copy
 import json
-import os
-import stat
 from pathlib import Path
 from stage_settings import prepare, LABEL
 from stage_accounts_api import CACHE, read, write
@@ -16,7 +14,6 @@ DAEMONS={
     "fileproviderd":"/System/Library/Frameworks/FileProvider.framework/Support/fileproviderd",
 }
 BUNDLES={"contacts":"com.apple.MobileAddressBook","files":"com.apple.DocumentsApp"}
-FIFO=Path("private/var/tmp/phase7-group1-launch.fifo")
 LOG="/private/var/tmp/phase7-group1-native.log"
 
 def executable(job):
@@ -68,15 +65,6 @@ def stage(root,target):
     names=("contactsd",) if target=="contacts" else ("filecoordinationd","fileproviderd") if target in ("files","provider") else ()
     daemons=eager_original(root,prepared,names)
     if target!="account-keyboard":
-        path=root/FIFO
-        if not path.parent.resolve().is_relative_to(root): raise ValueError("unsafe FIFO parent")
-        if path.exists() or path.is_symlink():
-            if not stat.S_ISFIFO(path.lstat().st_mode): raise ValueError("unexpected FIFO object")
-            path.unlink()
-        os.mkfifo(path,0o600)
-        # Guest mobile identity remains original; host runner owns this disposable
-        # filesystem. FIFO is only a test request, not the native readiness marker.
-        path.chmod(0o600)
         native="/usr/local/bin/group1-native"
         binary=root/native.lstrip("/")
         if not binary.is_file() or not binary.resolve().is_relative_to(root): raise ValueError("missing test binary")
