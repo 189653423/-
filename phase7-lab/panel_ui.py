@@ -107,10 +107,10 @@ def capture(directory, ready, seconds=420):
                                 atomic(directory/"after-first.png",png(w,h,pixels))
                             last_saved=now
                             last_digest=digest
-                        report={"frames":frames,"distinct_frames":len(hashes),
-                                "post_frames":post_count,"last_frame_home":home,
-                                "last_frame_sha256":digest,"sequence":seq}
-                        atomic(directory/"ui-panel.json",json.dumps(report).encode())
+                            report={"frames":frames,"distinct_frames":len(hashes),
+                                    "post_frames":post_count,"last_frame_home":home,
+                                    "last_frame_sha256":digest,"sequence":seq}
+                            atomic(directory/"ui-panel.json",json.dumps(report).encode())
                     if frames==1:
                         atomic(directory/"first.png",png(w,h,pixels))
         except (OSError,EOFError) as e:
