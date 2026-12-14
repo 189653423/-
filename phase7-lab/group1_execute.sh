@@ -116,6 +116,10 @@ while [ "$SECONDS" -lt "$deadline" ]; do
     else observed=1; break
     fi
   fi
+  if [ -f "$panel/delete-timeout.json" ]; then
+    echo "group1-native-backspace-unverified"
+    break
+  fi
   if [ -f "$panel/local-loading-timeout.json" ]; then
     echo "group1-persistent-local-loading"
     break
