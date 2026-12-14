@@ -7,6 +7,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <unistd.h>
+#include <string.h>
+#include <stdint.h>
 
 static int fail(const char *step,NSError *error) {
     printf("local-failed=%s domain=%s code=%ld\n",step,error ? error.domain.UTF8String : "none",(long)(error ? error.code : 0));
