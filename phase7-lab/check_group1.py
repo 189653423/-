@@ -1,0 +1,103 @@
+#!/usr/bin/env python3
+"""Fail-closed evidence checks for group 1; semantic review remains explicit."""
+import hashlib,json,re,struct,sys,zlib
+from pathlib import Path
+from check_local_services import check as check_local
+from group1_panel import (SIZE,CONTACTS,FILES_ERROR,RECENTS,TUTORIAL,
+                         match,field_pixels,difference,keyboard_grid)
+from panel_service_keyboard import matches_form,form_scores
+
+def read_frame(directory,name):
+    report=json.loads((directory/(name+".json")).read_text())
+    w,h=SIZE
+    if (report["width"],report["height"])!=(w,h):raise ValueError("unexpected frame size")
+    data=(directory/(name+".png")).read_bytes()
+    if data[:8]!=b"\x89PNG\r\n\x1a\n" or len(data)>32*1024*1024:raise ValueError("invalid PNG")
+    at=8;chunks=[];header=None
+    while at<len(data):
+        if at+12>len(data):raise ValueError("truncated PNG")
+        n=struct.unpack_from(">I",data,at)[0];tag=data[at+4:at+8]
+        end=at+8+n
+        if end+4>len(data):raise ValueError("truncated chunk")
+        payload=data[at+8:end]
+        if zlib.crc32(tag+payload)!=struct.unpack_from(">I",data,end)[0]:raise ValueError("PNG CRC")
+        if tag==b"IHDR":header=struct.unpack(">2I5B",payload)
+        if tag==b"IDAT":chunks.append(payload)
+        at=end+4
+        if tag==b"IEND":break
+    if header!=(w,h,8,6,0,0,0) or not chunks:raise ValueError("unexpected PNG format")
+    decoder=zlib.decompressobj()
+    raw=decoder.decompress(b"".join(chunks),(4*w+1)*h+1)
+    if len(raw)!=(4*w+1)*h or not decoder.eof:raise ValueError("invalid PNG scanout")
+    stride=4*w+1
+    if any(raw[i]!=0 for i in range(0,len(raw),stride)):raise ValueError("unexpected PNG filter")
+    pixels=b"".join(raw[i+1:i+stride] for i in range(0,len(raw),stride))
+    digest=hashlib.sha256(pixels).hexdigest()
+    if digest!=report["frame_sha256"]:raise ValueError("scanout digest mismatch")
+    return report,(w,h,report["sequence"],pixels,digest)
+
+def check(directory,target,app_path,pid,post):
+    p=directory/"group1-panel"
+    boot=(directory/"group1-boot.log").read_text(errors="replace")
+    manifest=json.loads((directory/"group1-manifest.json").read_text())
+    assertions={}
+    def add(name,value):assertions[name]=bool(value)
+    add("native-target",f"exec {app_path}: dyld " in boot)
+    add("native-same-pid-survival",int(pid)>0 and int(post)>=35)
+    add("all-scheduled-original-daemons",all(f'exec {v["executable"]}: dyld ' in boot for v in manifest["daemons"].values()))
+    add("no-target-scene-watchdog",not any("scene-create watchdog transgression" in x and Path(app_path).name in x for x in boot.splitlines()))
+    native=(directory/"group1-native.log").read_text(errors="replace") if (directory/"group1-native.log").exists() else ""
+    if target!="account-keyboard":
+        add("native-request-received",native.count("group1-request-received=1")==1 and native.count("group1-original-home-ready=1")==1)
+        add("native-no-failure","group1-failed=" not in native)
+    if target=="provider":
+        report,_=read_frame(p,"provider-trigger")
+        add("provider-observed-before-request",report["pid"]==int(pid))
+        add("provider-native-exec","exec /usr/local/bin/group1-native: dyld " in boot)
+        add("provider-real-bootstrap",bool(re.search(r"^group1-provider-lookup-valid=[1-9][0-9]*/[1-9][0-9]*$",native,re.M)))
+        add("provider-callback",len(re.findall(r"^group1-provider-callback=1 domain=none code=0 count=[0-9]+$",native,re.M))==1)
+        add("provider-finished",native.count("group1-provider-finished=1")==1)
+        scope="caller-owned domain enumeration only; not global iCloud or authenticated provider"
+    else:
+        report,terminal=read_frame(p,"terminal")
+        add("terminal-pid-and-target",report["pid"]==int(pid) and report["target"]==target)
+        if target=="account-keyboard":
+            for name in ("account-tap","manual-tap","focus-tap"):
+                meta,_=read_frame(p,name);add(name,meta["pid"]==int(pid))
+            empty,base=read_frame(p,"empty-keyboard")
+            soft,sframe=read_frame(p,"software-a")
+            a,aframe=read_frame(p,"typed-a")
+            abc,bframe=read_frame(p,"typed-abc")
+            add("actual-empty-form",matches_form(form_scores(*base[:2],base[3])) and not match(base,TUTORIAL))
+            add("actual-keycap-grid",keyboard_grid(sframe) is not None)
+            add("same-input-pid",all(x["pid"]==int(pid) for x in (empty,soft,a,abc)))
+            add("software-insertion",difference(field_pixels(base),field_pixels(aframe))>=1.2)
+            add("hardware-insertion",difference(field_pixels(aframe),field_pixels(bframe))>=.3)
+            add("backspace-restoration",difference(field_pixels(base),field_pixels(terminal))<=.45)
+            add("different-insertion-frame",len({base[-1],aframe[-1],bframe[-1]})==3)
+            scope="actual touchscreen and HID insertion/deletion candidate; inspect abc screenshot for exact text"
+        else:
+            trigger,_=read_frame(p,"launch-trigger")
+            add("rendered-home-launch",len(trigger["home_scores"])==3 and max(trigger["home_scores"])<=12)
+            bundle={"contacts":"com.apple.MobileAddressBook","files":"com.apple.DocumentsApp"}[target]
+            add("ordinary-native-launch",native.count("group1-native-bundle-request="+bundle)==1 and native.count("group1-native-bundle-returned=1")==1)
+            local=(directory/("local-"+target+".log")).read_text(errors="replace")
+            add("native-local-api",check_local(target,local)["passed"])
+            if target=="contacts":
+                add("actual-contacts-empty-list",match(terminal,CONTACTS))
+                scope="native Contacts stable empty-list UI and authorization-status API; no contacts data access"
+            else:
+                recents,rframe=read_frame(p,"files-recents")
+                browse,_=read_frame(p,"files-browse")
+                loc,lframe=read_frame(p,"local-location-tap")
+                add("actual-recents",match(rframe,RECENTS) and min(recents["footer_dark_counts"])>=16)
+                add("actual-local-location-label",loc["label"]=="On My iPhone")
+                add("changed-local-screen",terminal[-1]!=lframe[-1] and not match(terminal,RECENTS) and not match(terminal,FILES_ERROR))
+                scope="native Files local-location navigation candidate plus local Foundation CRUD; inspect final screenshot; no cloud sync or GUI CRUD proof"
+    return {"target":target,"passed":all(assertions.values()),"assertions":assertions,"scope":scope}
+
+if __name__=="__main__":
+    try:out=check(Path(sys.argv[1]),sys.argv[2],sys.argv[3],sys.argv[4],sys.argv[5])
+    except (OSError,ValueError,KeyError,IndexError,zlib.error) as e:
+        out={"target":sys.argv[2],"passed":False,"error":str(e)}
+    print(json.dumps(out,indent=2,sort_keys=True));sys.exit(0 if out["passed"] else 1)
