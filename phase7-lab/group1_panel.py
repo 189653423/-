@@ -2,7 +2,8 @@
 """Group 1 native touchscreen/keyboard and original app UI evidence.
 
 No credentials or submission. Known stock-screen patches from actual artifacts.
-One bounded OCR call is reserved for the previously unseen local Files location.
+Known Browse and synthetic typing use actual frame replay references.
+One bounded recognition call is reserved for the previously unseen destination.
 """
 import base64,csv,errno,hashlib,io,json,os,select,socket,stat,struct,subprocess,sys,time
 from pathlib import Path
@@ -10,6 +11,8 @@ from panel_capture import record,png
 from panel_ui import atomic,home_scores,matches_home,SIZE,OFFSETS,TOUCH
 from panel_services import settings_scores,matches_settings,save_json
 from panel_service_keyboard import sheet_scores,matches_sheet,form_scores,matches_form,fresh_live,stable_pid
+
+from group1_observations import browse_location,typed_text,StableObservation
 
 KEY=0x594b4449
 # Actual original scanouts: QuickPath 16725804735, Contacts 16719219456,
@@ -182,29 +185,52 @@ def footer_columns(frame):
         counts.append(n)
     return counts
 
-def local_location_once(frame):
-    # No cross-app accessibility privilege or reference for this not-yet-seen
-    # screen. One local OCR invocation, only on the synthetic Files Browse view.
-    w,h,_,pixels,_=frame
-    raw=subprocess.run(["tesseract","stdin","stdout","-l","eng","--psm","11","tsv"],
-        input=png(w,h,pixels),stdout=subprocess.PIPE,stderr=subprocess.PIPE,check=True,timeout=15).stdout
+def destination_header(frame):
+    # A title in the real upper navigation region, not a centered error or
+    # white transition. Track the stable region separately from the clock.
+    w,h,_,p,_=frame
+    y0,y1=round(.085*h),round(.23*h)
+    x0,x1=round(.03*w),round(.90*w)
+    dark=0;rows=0
+    digest=hashlib.sha256()
+    for y in range(y0,y1,4):
+        row=p[4*(y*w+x0):4*(y*w+x1):4]
+        n=sum(v<90 for v in row)
+        dark+=n
+        rows+=n>=10
+        digest.update(row)
+    return digest.hexdigest() if rows>=8 and dark>=120 else None
+
+def parse_destination(raw,w,h):
     groups={}
-    for row in csv.DictReader(io.StringIO(raw.decode(errors="replace")),delimiter="\t"):
+    for row in csv.DictReader(io.StringIO(raw),delimiter="\t"):
         if row.get("level")!="5" or not row.get("text","").strip():continue
         try:
-            if float(row["conf"])<65:continue
-            key=tuple(row[k] for k in ("block_num","par_num","line_num"))
-            groups.setdefault(key,[]).append((row["text"],int(row["left"]),int(row["top"]),int(row["width"]),int(row["height"])))
+            if float(row["conf"])<60:continue
+            k=tuple(row[x] for x in ("block_num","par_num","line_num"))
+            groups.setdefault(k,[]).append((row["text"],int(row["top"]),int(row["height"])))
         except (ValueError,KeyError):continue
-    hits=[]
+    lines=[]
     for words in groups.values():
-        for i in range(len(words)-2):
-            seq=words[i:i+3]
-            if " ".join(x[0] for x in seq).casefold()!="on my iphone":continue
-            x=(min(t[1] for t in seq)+max(t[1]+t[3] for t in seq))/2/w
-            y=(min(t[2] for t in seq)+max(t[2]+t[4] for t in seq))/2/h
-            if .05<x<.9 and .18<y<.85:hits.append((x,y))
-    return hits[0] if len(hits)==1 else None
+        label=" ".join(x[0] for x in words).casefold()
+        y=(min(x[1] for x in words)+max(x[1]+x[2] for x in words))/2/h
+        lines.append((label,y))
+    # Positive proof requires a real local title and a meaningful local
+    # listing/explicit empty state, not just a changed image or a toolbar.
+    title=any(label=="on my iphone" and .04<y<.24 for label,y in lines)
+    errors=any(any(x in label for x in ("content unavailable","try again","unknown error","could not be displayed")) for label,_ in lines)
+    listing=any(label in ("no items","no files","fitness") and .20<y<.90 for label,y in lines)
+    return {"title":title,"listing":listing,"error":errors,"passed":title and listing and not errors,"lines":[[x,round(y,4)] for x,y in lines]}
+
+def verify_destination_once(frame,directory):
+    # No reference exists for this previously unseen destination, and the
+    # unprivileged panel has no cross-app accessibility API. One local OCR
+    # invocation only, after a stable, non-error navigation title.
+    w,h,_,pixels,_=frame
+    raw=subprocess.run(["tesseract","stdin","stdout","-l","eng","--psm","11","tsv"],
+        input=png(w,h,pixels),stdout=subprocess.PIPE,stderr=subprocess.PIPE,check=True,timeout=15).stdout.decode(errors="replace")
+    atomic(directory/"local-destination.tsv",raw.encode())
+    return parse_destination(raw,w,h)
 
 def save(directory,name,frame,**extra):
     w,h,seq,p,digest=frame
@@ -226,6 +252,7 @@ class Journey:
         self.phase="home";self.since=time.monotonic();self.pid=None;self.attempts=0
         self.observed=False;self.baseline=None;self.before=None;self.last=None;self.confirm=0
         self.error_retried=False;self.error_back=False;self.ocr_used=False;self.done=False
+        self.route_stable=StableObservation()
     def advance(self,phase):
         self.phase=phase;self.since=time.monotonic();self.confirm=0
         print("group1-phase",phase,flush=True)
@@ -282,29 +309,31 @@ class Journey:
                 elif elapsed>=12 and observed_keyboard(frame):self.advance("keyboard")
             elif self.phase=="keyboard":
                 point=observed_keyboard(frame)
-                if point and matches_form(form_scores(w,h,p)) and not match(frame,TUTORIAL):
+                if point and matches_form(form_scores(w,h,p)) and typed_text(frame)=="" and not match(frame,TUTORIAL):
                     self.baseline=field_pixels(frame);save(self.d,"empty-keyboard",frame,pid=pid)
                     tap(sock,self.d,"software-a",frame,point,glyph_scores=glyph_scores(frame),pid=pid)
                     self.advance("typed-a")
             elif self.phase=="typed-a":
                 diff=difference(self.baseline,field_pixels(frame))
-                if diff>=1.2:
-                    save(self.d,"typed-a",frame,pid=pid,field_difference=diff)
+                if diff>=1.2 and typed_text(frame)=="a":
+                    save(self.d,"typed-a",frame,pid=pid,field_difference=diff,text="a")
                     key(sock,5);key(sock,6);self.before=field_pixels(frame);self.advance("typed-abc")
             elif self.phase=="typed-abc":
                 diff=difference(self.before,field_pixels(frame))
-                if diff>=.3 and difference(self.baseline,field_pixels(frame))>=1.2:
-                    save(self.d,"typed-abc",frame,pid=pid,field_difference=diff)
+                if diff>=.3 and difference(self.baseline,field_pixels(frame))>=1.2 and typed_text(frame)=="abc":
+                    save(self.d,"typed-abc",frame,pid=pid,field_difference=diff,text="abc")
                     for _ in range(3):key(sock,0x2a)
                     self.advance("cleared")
             elif self.phase=="cleared":
                 diff=difference(self.baseline,field_pixels(frame))
-                if diff<=.45:
+                if diff<=.45 and typed_text(frame)=="":
                     self.confirm+=1
                     if self.confirm>=2:self.finish(frame,field_restored=diff,typed_and_cleared_candidate=True)
                 else:self.confirm=0
             return
-        if not pid or on_home:return
+        if not pid or on_home:
+            self.route_stable.update(now,None,False,3)
+            return
         if self.pid is None:self.pid=pid
         if pid!=self.pid or elapsed<5:return
         if self.target=="contacts":
@@ -313,7 +342,17 @@ class Journey:
                 if self.confirm>=2:self.finish(frame,contacts_scores=scores(frame,CONTACTS))
             else:self.confirm=0
             return
+        # Observe the real late Browse screen before interpreting transient
+        # error/modal frames. Never spend the single OCR attempt here.
+        if self.phase in ("app-root","browse"):
+            loc=browse_location(frame)
+            if self.route_stable.update(now,(pid,"browse"),loc is not None,3):
+                point,ss=loc
+                tap(sock,self.d,"local-location-tap",frame,point,label="On My iPhone",browse_scores=ss,pid=pid)
+                self.before=digest;self.advance("local-location")
+                return
         if match(frame,FILES_ERROR):
+            if self.phase=="local-location":self.route_stable.update(now,None,False,10)
             if self.phase=="app-root" and not self.error_retried:
                 self.error_retried=True
                 tap(sock,self.d,"files-retry",frame,(.50,.626),scores=scores(frame,FILES_ERROR))
@@ -333,19 +372,20 @@ class Journey:
                 save(self.d,"files-recents",frame,pid=pid,footer_dark_counts=footer)
                 tap(sock,self.d,"browse-tap",frame,(.78,.942),recents_scores=scores(frame,RECENTS),footer_dark_counts=footer)
                 self.before=digest;self.advance("browse")
-        elif self.phase=="browse":
-            if elapsed>=12 and digest!=self.before and not self.ocr_used and not match(frame,FILES_ERROR):
-                self.ocr_used=True;save(self.d,"files-browse",frame,pid=pid)
-                point=local_location_once(frame)
-                if not point:
-                    print("group1-no-unambiguous-local-location",flush=True);self.advance("unrecognized-browse");return
-                tap(sock,self.d,"local-location-tap",frame,point,label="On My iPhone")
-                self.before=digest;self.advance("local-location")
         elif self.phase=="local-location":
-            if elapsed>=10 and digest!=self.before and not match(frame,RECENTS):
-                # Semantic destination still needs review of the actual image;
-                # a changed frame alone does not establish a working provider.
-                self.finish(frame,local_location_candidate=True)
+            hdr=destination_header(frame)
+            valid=bool(hdr) and digest!=self.before and browse_location(frame) is None and not match(frame,RECENTS) and elapsed>=30
+            if self.route_stable.update(now,(pid,hdr),valid,10) and not self.ocr_used:
+                self.ocr_used=True
+                save(self.d,"local-destination",frame,pid=pid)
+                result=verify_destination_once(frame,self.d)
+                save_json(self.d/"local-destination-labels.json",result)
+                if result["passed"]:
+                    self.finish(frame,local_location_candidate=True,local_labels=result)
+                else:
+                    # Explicitly retain the true failed destination. No blind
+                    # tap, no changed-frame-only pass, no repeat OCR.
+                    self.advance("local-destination-unverified")
 
 def capture(directory,root,target,seconds=850):
     directory.mkdir(parents=True,exist_ok=True)
