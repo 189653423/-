@@ -95,7 +95,7 @@ jobs:
         run: |
           cd phase7-lab
           bash -n group1_execute.sh
-          python3 -m py_compile group1_stage.py group1_panel.py check_group1.py test_group1.py
+          python3 -m py_compile group1_stage.py group1_panel.py check_group1.py test_group1.py group1_provider_inventory.py
           python3 -m unittest -v test_group1.py test_service_keyboard.py test_service_manual.py test_service_retry.py test_panel_services.py test_local_services.py test_panel_capture.py test_settings.py test_offline_exec.py
       - name: Install local visual label recognizer only for Files
         if: matrix.target == 'files'
