@@ -34,20 +34,40 @@ RECENTS=(
  (.115,.145,"////////////////////////////////////////////////AAAA////////AAAA////////AAAA////AAAA////AAAA////AAAA////AAAA////AAAA////////////////////////////"),
  (.27,.148,"////////////////////////////////////////////////////AAAAAAAAAAAAHx8fAAAAIiIiAAAA////////AAAA////////AAAA////////AAAA////////////////////////////"),
 )
+# Actual translucent native keyboard, run 49261470978 artifact 16741355196.
+# Samples cover the glyphs a/d/g, q/p, v and backspace, not opaque keycaps.
+GLYPHS=(
+ (.107,.761,"/////////////////////////v7+AAAAAAAAAAAAAAAAt7e3////////////////////AAAAPj4+AAAAAAAAAAAAAAAAAAAAAAAA////////////////AAAADg4OAAAAAAAAAAAAR0dHAAAA"),
+ (.304,.761,"////////////////iYmJAAAAAAAAAAAAAAAAAAAAiYmJAAAA////////////////AAAAAAAA////////////////n5+fAAAA9PT0////////////AAAAAAAAAAAAAAAAAAAAAAAAxcXFAAAA"),
+ (.499,.761,"////////////////////////TU1NAAAAAAAAAAAAAAAAAAAAAAAA////////////////AAAAAAAA////////////////AAAAAAAA////////////////AAAA////AAAAAAAAAAAAbW1tAAAA"),
+ (.94,.699,"AAAA////AAAAAAAAAAAA////AAAAICAg////////////AAAAAAAA////////////////AAAAAAAA////////////////AAAAAAAAAAAA////////k5OTAAAAAAAA////////////////////"),
+ (.054,.699,"////////AAAAAAAAAAAAw8PD////AAAA////////////////8PDwAAAA////////////////////AAAA////////////////////AAAAAAAA////////AAAA////////////////////////"),
+ (.501,.826,"////////////////////////AAAA////////////QkJCAAAAAAAAtLS0////////AAAA////////AAAA////AAAADQ0N////////AAAAz8/PAAAA////////////////AAAA////////////"),
+ (.928,.826,"IiIiAAAAAAAAAAAAAAAAAAAA////////////////////////////////AAAAxcXFtbW1AAAA////////////AAAAAAAA////////JSUlAwMD////////MzMzXl5e////////////////////"),
+)
 TARGETS=("account-keyboard","contacts","files","provider")
-def score(frame,patch):
+def score(frame,patch,dx=.012,dy=.0075):
     w,h,_,pixels,_=frame
     if (w,h)!=SIZE or len(pixels)!=w*h*4:return 999.0
     x,y,b64=patch;expected=base64.b64decode(b64,validate=True)
     if len(expected)!=108:raise ValueError("invalid template length")
     sample=bytearray()
-    for dy in OFFSETS:
-        for dx in OFFSETS:
-            p=4*(round((y+dy*.0075)*h)*w+round((x+dx*.012)*w))
+    for oy in OFFSETS:
+        for ox in OFFSETS:
+            p=4*(round((y+oy*dy)*h)*w+round((x+ox*dx)*w))
             sample.extend(pixels[p:p+3])
     return sum(abs(a-b) for a,b in zip(sample,expected))/108
 def scores(frame,patches):return [score(frame,p) for p in patches]
 def match(frame,patches,threshold=12):return max(scores(frame,patches))<=threshold
+
+def glyph_scores(frame):
+    return [score(frame,p,.004,.003) for p in GLYPHS]
+def observed_keyboard(frame):
+    # The actual transparent layout has no continuous opaque keycap rows.
+    # Require the known glyph pattern or an unambiguous original keycap grid.
+    s=glyph_scores(frame)
+    if max(s)<=18:return (.107,.761)
+    return keyboard_grid(frame)
 
 def key_packet(usage,down):
     if not isinstance(usage,int) or not 4<=usage<=0x2a or down not in (0,1):raise ValueError("invalid key")
@@ -257,12 +277,12 @@ class Journey:
             elif self.phase=="tutorial":
                 if matches_form(form_scores(w,h,p)) and match(frame,TUTORIAL):
                     tap(sock,self.d,"tutorial-continue",frame,(.50,.943),scores=scores(frame,TUTORIAL),pid=pid);self.advance("keyboard")
-                elif elapsed>=12 and keyboard_grid(frame):self.advance("keyboard")
+                elif elapsed>=12 and observed_keyboard(frame):self.advance("keyboard")
             elif self.phase=="keyboard":
-                point=keyboard_grid(frame)
+                point=observed_keyboard(frame)
                 if point and matches_form(form_scores(w,h,p)) and not match(frame,TUTORIAL):
                     self.baseline=field_pixels(frame);save(self.d,"empty-keyboard",frame,pid=pid)
-                    tap(sock,self.d,"software-a",frame,point,grid="ten-nine-keycaps",pid=pid)
+                    tap(sock,self.d,"software-a",frame,point,glyph_scores=glyph_scores(frame),pid=pid)
                     self.advance("typed-a")
             elif self.phase=="typed-a":
                 diff=difference(self.baseline,field_pixels(frame))
