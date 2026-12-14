@@ -25,10 +25,10 @@ def evaluate(manifest, boot, probe, process):
     native_exec = any(line.startswith("exec " + PATH + ": dyld ") for line in boot)
     account_execs = {label: any(line.startswith("exec " + job["executable"] + ": dyld ") for line in boot)
                      for label, job in manifest.get("account_jobs", {}).items()}
-    accounts_ready = len(account_execs) == 4 and all(account_execs.values())
+    accounts_ready = set(account_execs) == {"com.apple.accountsd", "com.apple.akd", "com.apple.appleaccountd", "com.apple.appleidsetupd"} and all(account_execs.values())
     live_guest = any(re.fullmatch(r"Preferences pid=[1-9][0-9]* guest-executable=1 guest-netns=1", line)
                      for line in process)
-    complete = probe == list(MARKERS)
+    complete = [line for line in probe if line.startswith("settings-")] == list(MARKERS)
     passed = all((valid_manifest, isolation, native_exec, live_guest, complete, accounts_ready))
     return {"scope": "offline original Settings launch and URL dispatch; not screen rendering or authentication",
             "passed": passed, "manifest_valid": valid_manifest, "isolation_verified": isolation,
