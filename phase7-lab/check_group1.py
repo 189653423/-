@@ -5,7 +5,7 @@ from pathlib import Path
 from check_local_services import check as check_local
 from group1_panel import (SIZE,CONTACTS,FILES_ERROR,RECENTS,TUTORIAL,
                          match,field_pixels,difference,observed_keyboard,ERROR_BACK,score)
-from group1_contract import parse_destination,destination_header,provider_negative
+from group1_contract import parse_destination,destination_header,provider_negative,delete_observation
 from group1_observations import browse_location,typed_text
 from panel_service_keyboard import matches_form,form_scores
 
@@ -78,8 +78,21 @@ def check(directory,target,app_path,pid,post):
             add("software-insertion",difference(field_pixels(base),field_pixels(aframe))>=1.2)
             add("hardware-insertion",difference(field_pixels(aframe),field_pixels(bframe))>=.3)
             add("backspace-restoration",difference(field_pixels(base),field_pixels(terminal))<=.45)
+            modes=report.get("delete_modes",[])
+            add("three-observed-hid-deletions",modes==["hid"]*3)
+            previous=bframe
+            for i,mode in enumerate(modes):
+                if i>=3 or mode not in ("hid","touch"):
+                    add("valid-delete-mode",False);break
+                before_meta,before_frame=read_frame(p,f"delete-{i+1}-{mode}")
+                after_meta,after_frame=read_frame(p,f"delete-result-{i+1}")
+                add(f"observed-deletion-{i+1}",before_meta["pid"]==after_meta["pid"]==int(pid)
+                    and after_meta["mode"]==mode and before_frame[2]>=previous[2]
+                    and delete_observation(i,after_frame[2],before_frame[2],typed_text(after_frame),
+                        difference(field_pixels(before_frame),field_pixels(after_frame))))
+                previous=after_frame
             add("different-insertion-frame",len({base[-1],aframe[-1],bframe[-1]})==3)
-            scope="actual touchscreen and HID insertion/deletion candidate; inspect abc screenshot for exact text"
+            scope="actual native touchscreen and HID insertion and observed deletion; touchscreen fallback does not pass HID gate; intermediate deletion frame requires review"
         else:
             trigger,_=read_frame(p,"launch-trigger")
             add("rendered-home-launch",len(trigger["home_scores"])==3 and max(trigger["home_scores"])<=12)
@@ -115,6 +128,8 @@ if __name__=="__main__":
         try:
             if (directory/"group1-panel/local-loading-timeout.json").is_file():
                 out["failure_stage"]="native-local-directory-still-loading"
+            elif (directory/"group1-panel/delete-timeout.json").is_file():
+                out["failure_stage"]="native-backspace-no-confirmed-character-deletion"
             elif sys.argv[2]=="account-keyboard":
                 boot=(directory/"group1-boot.log").read_text(errors="replace")
                 watchdogs=[line for line in boot.splitlines() if
