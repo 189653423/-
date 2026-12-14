@@ -12,7 +12,7 @@ from panel_ui import atomic,home_scores,matches_home,SIZE,OFFSETS,TOUCH
 from panel_services import settings_scores,matches_settings,save_json
 from panel_service_keyboard import sheet_scores,matches_sheet,form_scores,matches_form,fresh_live,stable_pid
 
-from group1_observations import browse_location,typed_text,StableObservation
+from group1_observations import browse_location,typed_text,StableObservation,files_loading
 from group1_contract import destination_header,parse_destination
 
 KEY=0x594b4449
@@ -217,6 +217,7 @@ class Journey:
         self.observed=False;self.baseline=None;self.before=None;self.last=None;self.confirm=0
         self.error_retried=False;self.error_back=False;self.ocr_used=False;self.done=False
         self.route_stable=StableObservation()
+        self.loading_stable=StableObservation()
     def advance(self,phase):
         self.phase=phase;self.since=time.monotonic();self.confirm=0
         print("group1-phase",phase,flush=True)
@@ -337,6 +338,17 @@ class Journey:
                 tap(sock,self.d,"browse-tap",frame,(.78,.942),recents_scores=scores(frame,RECENTS),footer_dark_counts=footer)
                 self.before=digest;self.advance("browse")
         elif self.phase=="local-location":
+            # A fully rendered navigation title is not a loaded directory.
+            # Actual artifact 16752865120 showed the static LOADING label
+            # while the old test consumed its one destination recognition.
+            loading=files_loading(frame)
+            if self.loading_stable.update(now,(pid,"loading"),loading,120):
+                save(self.d,"local-loading-timeout",frame,pid=pid,reason="persistent-loading",observed_seconds=120)
+                self.advance("local-loading-timeout")
+                return
+            if loading:
+                self.route_stable.update(now,None,False,10)
+                return
             hdr=destination_header(frame)
             valid=bool(hdr) and digest!=self.before and browse_location(frame) is None and not match(frame,RECENTS) and elapsed>=30
             if self.route_stable.update(now,(pid,hdr),valid,10) and not self.ocr_used:
