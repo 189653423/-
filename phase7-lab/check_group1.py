@@ -4,7 +4,8 @@ import hashlib,json,re,struct,sys,zlib
 from pathlib import Path
 from check_local_services import check as check_local
 from group1_panel import (SIZE,CONTACTS,FILES_ERROR,RECENTS,TUTORIAL,
-                         match,field_pixels,difference,observed_keyboard,ERROR_BACK,score,parse_destination,destination_header)
+                         match,field_pixels,difference,observed_keyboard,ERROR_BACK,score)
+from group1_contract import parse_destination,destination_header,provider_negative
 from group1_observations import browse_location,typed_text
 from panel_service_keyboard import matches_form,form_scores
 
@@ -36,16 +37,6 @@ def read_frame(directory,name):
     digest=hashlib.sha256(pixels).hexdigest()
     if digest!=report["frame_sha256"]:raise ValueError("scanout digest mismatch")
     return report,(w,h,report["sequence"],pixels,digest)
-
-def provider_negative(native):
-    # This particular diagnostic CLI owns no File Provider extension.
-    # Treat a real documented providerNotFound as the negative-control result,
-    # never as a successful registered-provider domain query.
-    return (len(re.findall(r"^group1-provider-callback=1 domain=NSFileProviderErrorDomain code=-2001 count=-1$",native,re.M))==1
-            and native.count("group1-provider-unregistered-caller=1")==1
-            and native.count("group1-provider-finished=0")==1
-            and native.count("group1-provider-finished=1")==0
-            and len(re.findall(r"^group1-provider-callback=",native,re.M))==1)
 
 def check(directory,target,app_path,pid,post):
     p=directory/"group1-panel"
