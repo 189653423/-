@@ -91,7 +91,14 @@ def stable_pid(directory):
         return live["pid"]
     return None
 
-def capture(directory,ready,target,seconds=560):
+def resume_phase(phase,attempts,live,on_root):
+    # A previous tap may launch after the retry has been armed. Do not
+    # abandon a verified Settings process just because phase returned to 0.
+    if phase==0 and attempts>0 and live and live["pid"] and on_root:
+        return 1
+    return phase
+
+def capture(directory,ready,target,seconds=700):
     if target not in TARGETS:
         raise ValueError("unknown target")
     directory.mkdir(parents=True,exist_ok=True)
@@ -143,6 +150,12 @@ def capture(directory,ready,target,seconds=560):
                     live=fresh_live(directory)
                     if live and live["pid"]:
                         observed_process=True
+                    if account:
+                        resumed=resume_phase(phase,attempts,live,on_root)
+                        if resumed!=phase:
+                            phase=resumed
+                            since=None
+                            print("late Settings launch observed; resume root navigation",flush=True)
                     if digest!=latest_digest and now-last_saved>=2:
                         atomic(directory/"latest.png",png(w,h,pixels))
                         save_json(directory/"latest.json",{"phase":phase,"frames":frames,
@@ -159,7 +172,7 @@ def capture(directory,ready,target,seconds=560):
                         home_digest=digest
                         atomic(directory/"home-reference.png",png(w,h,pixels))
                         save_json(directory/"home-reference.json",{"frame_sha256":digest,"scores":home})
-                    if touch and phase==1 and attempts==1 and not observed_process and now-sent_at>=30 and on_home and live is not None and not live["pid"]:
+                    if touch and phase==1 and attempts==1 and not observed_process and now-sent_at>=60 and on_home and live is not None and not live["pid"]:
                         # Get a new connection's actual scanout, not a stale cached frame,
                         # before one bounded second attempt on the known home layout.
                         phase=0
@@ -167,7 +180,7 @@ def capture(directory,ready,target,seconds=560):
                         break
                     pid=stable_pid(directory)
                     if phase==0:
-                        eligible=ready.is_file() and on_home and live is not None and not live["pid"]
+                        eligible=ready.is_file() and on_home and live is not None and not live["pid"] and not observed_process
                         delay=8
                     elif phase==1 and account:
                         eligible=bool(pid) and on_root
