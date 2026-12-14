@@ -18,7 +18,7 @@ from panel_ui import atomic, home_scores, matches_home, SIZE, OFFSETS, TOUCH
 SETTINGS_PATCHES = (
     (.167,.245,"ffffffffffffffffffffffffffffffffffffffffffffffffffffff0088ffffffffffffffffffff0088ff0088ff0088ffffffffffffffffffff0088ff0088ff0088ff0088ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"),
     (.44,.213,"ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff000000ffffffffffff000000ffffffffffff000000000000000000ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"),
-    (.123,.382,"ffffffffffffffffffffffffffffffffffff9634ff9634ff9634ff9634ff9634ff9634ff9230f8f7f7f78b2ef9efe8ff9230ff9230fd8e2cef882cf8f6f4f88a2bfd8e2cfd8e2cf98a28f98a28f98a28f98a28f98a28f98a28ffffffffffffffffffffffffffffffffffff"),
+    (.123,.382,"ffffffffffffffffffffffffffffffffffffff9634ff9634ff9634ff9634ff9634ff9634ff9230f8f7f7f78b2ef9efe8ff9230ff9230fd8e2cef882cf8f6f4f88a2bfd8e2cfd8e2cf98a28f98a28f98a28f98a28f98a28f98a28ffffffffffffffffffffffffffffffffffff"),
     (.123,.443,"ffffffffffffffffffffffffffffffffffff008fff008fff008fff008fff008fff008fff008cfdf8f8f80086f10085f1f8f8f8008cfd0088fb0088fb0088f90088f90088fb0088fb0086f90086f90086f90086f90086f90086f9ffffffffffffffffffffffffffffffffffff"),
 )
 TARGETS = {"account": (.619,.695), "store": (.619,.579)}
@@ -69,6 +69,7 @@ def capture(directory,ready,target,seconds=500):
     last_saved=-1e9
     last_digest=None
     tap_time=None
+    destination_digest=None
     while time.monotonic()<deadline:
         try:
             with socket.create_connection(("127.0.0.1",27042),timeout=1) as sock:
@@ -119,18 +120,18 @@ def capture(directory,ready,target,seconds=500):
                                     image=png(w,h,pixels)
                                     if not (directory/"destination-first.png").exists():
                                         atomic(directory/"destination-first.png",image)
-                                    if digest!=getattr(capture,"last_destination",None):
+                                    if digest!=destination_digest:
                                         atomic(directory/"destination-last.png",image)
                                         save_json(directory/"destination.json",{"frame_sha256":digest,
                                             "sequence":seq,"frames":frames,"distinct_frames":len(hashes),
                                             "home_scores":home,"settings_scores":settings,
                                             "changed_after":terminal,"target":target})
-                                        capture.last_destination=digest
+                                        destination_digest=digest
                                 else:
                                     # Never retain a success marker if the most recent screen
                                     # is known to have reverted to home or Settings root.
                                     (directory/"destination.json").unlink(missing_ok=True)
-                                    capture.last_destination=None
+                                    destination_digest=None
                     if not eligible:
                         stable=None
                         continue
