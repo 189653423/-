@@ -50,6 +50,7 @@ public final class SecureRecordProcessTest {
             }
         } else {
             for(int i=1;i<=128;i++) {
+                if(id!=3 && i==128) waitFile(root.resolve("writer-killed"));
                 s.put("item",record(id,i));
                 if(i==1) Files.createFile(root.resolve("wrote-"+id));
                 if(id==3) Thread.sleep(10);
@@ -87,6 +88,7 @@ public final class SecureRecordProcessTest {
             // Kill an active writer; timing relative to a particular fsync/rename is unspecified.
             children.get(3).destroyForcibly();
             check(children.get(3).waitFor(10,TimeUnit.SECONDS));
+            Files.createFile(root.resolve("writer-killed"));
             for(int id=0;id<3;id++) {
                 Process p=children.get(id);
                 check(p.waitFor(30,TimeUnit.SECONDS) && p.exitValue()==0);
