@@ -31,6 +31,18 @@ def stage(root):
             "ProcessType":"Background","ProgramArguments":["/usr/local/bin/local-services",mode],
             "StandardOutPath":log,"StandardErrorPath":log,
         }
+    capability=root/"usr/local/bin/fileport-capability-probe"
+    if not capability.is_file() or not capability.resolve().is_relative_to(root):
+        raise ValueError("missing native capability probe")
+    label="dev.idroid.phase7.fileport-capability"
+    if any(isinstance(j,dict) and j.get("Label")==label for j in jobs.values()):
+        raise ValueError("duplicate capability probe")
+    jobs["/System/Library/LaunchDaemons/"+label+".plist"]={
+        "Label":label,"UserName":"mobile","RunAtLoad":True,
+        "ProcessType":"Background","ProgramArguments":["/usr/local/bin/fileport-capability-probe"],
+        "StandardOutPath":"/private/var/tmp/phase7-fileport-capability.log",
+        "StandardErrorPath":"/private/var/tmp/phase7-fileport-capability.log",
+    }
     write(cache,prepared)
     return {"scope":"synthetic local file operations and caller authorization/API status; not cloud sync",
             "modes":list(MODES),"account_jobs":manifest["account_jobs"]}
