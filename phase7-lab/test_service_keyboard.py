@@ -1,5 +1,5 @@
 import unittest
-from panel_service_keyboard import FORM_PATCHES,form_scores,matches_form,bottom_digest,SIZE,OFFSETS
+from panel_service_keyboard import FORM_PATCHES,form_scores,matches_form,bottom_digest,SIZE,OFFSETS,resume_phase
 
 class EmptyFormTests(unittest.TestCase):
     def test_exact_and_reject_blank(self):
@@ -19,6 +19,13 @@ class EmptyFormTests(unittest.TestCase):
         for v in (0,255):
             self.assertFalse(matches_form(form_scores(w,h,bytes([v])*(w*h*4))))
         self.assertIsNone(form_scores(1,1,b"1234"))
+    def test_late_launch_during_retry(self):
+        self.assertEqual(resume_phase(0,1,{"pid":9936},True),1)
+        self.assertEqual(resume_phase(0,1,{"pid":9936},False),0)
+        self.assertEqual(resume_phase(0,1,{"pid":0},True),0)
+        self.assertEqual(resume_phase(0,0,{"pid":9936},True),0)
+        self.assertEqual(resume_phase(0,1,None,True),0)
+        self.assertEqual(resume_phase(2,1,{"pid":9936},True),2)
     def test_bottom_region(self):
         w,h=SIZE
         p=bytearray(w*h*4)
