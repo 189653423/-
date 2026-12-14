@@ -315,7 +315,7 @@ class Journey:
                         self.advance("delete-timeout")
                     return
                 change=difference(self.delete_before,deletion_pixels(frame))
-                if max(glyph_scores(frame))<=18 and delete_observation(self.delete_index,seq,self.delete_sequence,typed_text(frame),change):
+                if max(glyph_scores(frame))<=18 and delete_observation(self.delete_index,frame[2],self.delete_sequence,typed_text(frame),change):
                     save(self.d,"delete-result-"+str(self.delete_index+1),frame,pid=pid,mode=self.delete_mode,field_difference=change,text=typed_text(frame))
                     self.delete_modes.append(self.delete_mode)
                     self.delete_index+=1
