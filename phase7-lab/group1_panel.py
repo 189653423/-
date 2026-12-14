@@ -12,7 +12,7 @@ from panel_ui import atomic,home_scores,matches_home,SIZE,OFFSETS,TOUCH
 from panel_services import settings_scores,matches_settings,save_json
 from panel_service_keyboard import sheet_scores,matches_sheet,form_scores,matches_form,fresh_live,stable_pid
 
-from group1_observations import browse_location,typed_text,StableObservation,files_loading
+from group1_observations import browse_location,typed_text,StableObservation,files_loading,_neutral_caret
 from group1_contract import destination_header,parse_destination,delete_observation
 
 KEY=0x594b4449
@@ -126,6 +126,9 @@ def field_pixels(frame):
     w,h,_,p,_=frame
     return bytes(p[4*(y*w+x)+k] for y in range(round(.485*h),round(.522*h),3)
                  for x in range(round(.15*w),round(.76*w),3) for k in range(3))
+def deletion_pixels(frame):
+    # The moving blue insertion caret is not a deleted character.
+    return _neutral_caret(field_pixels(frame))
 def difference(a,b):
     if not a or len(a)!=len(b):return 999.0
     return sum(abs(x-y) for x,y in zip(a,b))/len(a)
@@ -237,7 +240,7 @@ class Journey:
             key(sock,0x2a)
         else:
             tap(sock,self.d,name,frame,(.928,.826),pid=self.pid,glyph_scores=s)
-        self.delete_sequence=frame[2];self.delete_before=field_pixels(frame)
+        self.delete_sequence=frame[2];self.delete_before=deletion_pixels(frame)
         self.delete_mode=mode;self.since=time.monotonic()
         return True
 
@@ -307,9 +310,11 @@ class Journey:
                     self.advance("delete-characters")
             elif self.phase=="delete-characters":
                 if self.delete_sequence is None:
-                    self.issue_delete(sock,frame,"hid")
+                    if not self.issue_delete(sock,frame,"hid") and elapsed>=25:
+                        save(self.d,"delete-timeout",frame,pid=pid,step=self.delete_index+1,mode="no-confirmed-keyboard")
+                        self.advance("delete-timeout")
                     return
-                change=difference(self.delete_before,field_pixels(frame))
+                change=difference(self.delete_before,deletion_pixels(frame))
                 if max(glyph_scores(frame))<=18 and delete_observation(self.delete_index,seq,self.delete_sequence,typed_text(frame),change):
                     save(self.d,"delete-result-"+str(self.delete_index+1),frame,pid=pid,mode=self.delete_mode,field_difference=change,text=typed_text(frame))
                     self.delete_modes.append(self.delete_mode)
@@ -317,7 +322,7 @@ class Journey:
                     self.delete_sequence=None
                     self.since=now
                     if self.delete_index==3:self.advance("cleared")
-                elif elapsed>=12 and change<=.15 and self.delete_mode=="hid":
+                elif 12<=elapsed<25 and change<=.15 and self.delete_mode=="hid":
                     # One guarded native screen-key fallback on an unchanged
                     # field. Record it separately; it cannot pass the HID gate.
                     self.issue_delete(sock,frame,"touch")
