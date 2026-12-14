@@ -48,6 +48,7 @@ def check(directory,target,app_path,pid,post):
     add("no-target-scene-watchdog",not any("scene-create watchdog transgression" in x and Path(app_path).name in x for x in boot.splitlines()))
     native=(directory/"group1-native.log").read_text(errors="replace") if (directory/"group1-native.log").exists() else ""
     if target!="account-keyboard":
+        add("native-loopback-control",native.count("group1-control-connected=1")==1)
         add("native-request-received",native.count("group1-request-received=1")==1 and native.count("group1-original-home-ready=1")==1)
         add("native-no-failure","group1-failed=" not in native)
     if target=="provider":
