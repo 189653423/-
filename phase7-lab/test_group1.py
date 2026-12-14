@@ -1,7 +1,7 @@
-import base64,copy,hashlib,json,os,struct,tempfile,unittest
+import base64,copy,hashlib,json,os,socket,struct,tempfile,unittest
 from pathlib import Path
 from group1_panel import (SIZE,TUTORIAL,CONTACTS,FILES_ERROR,RECENTS,key_packet,
-                          match,keyboard_grid,footer_columns,send_fifo,difference)
+                          match,keyboard_grid,footer_columns,Control,difference)
 from group1_stage import CACHE,DAEMONS,eager_original,write
 from check_group1 import read_frame
 from panel_capture import png
@@ -22,17 +22,27 @@ class Group1Tests(unittest.TestCase):
         self.assertEqual(struct.unpack("<5I",key_packet(0x2a,0)),(0x594b4449,7,0x2a,0,0))
         for args in ((0,1),(4,2),(0x2b,0)):
             with self.assertRaises(ValueError):key_packet(*args)
-    def test_real_fifo_exchange(self):
-        with tempfile.TemporaryDirectory() as d:
-            p=Path(d)/"request";os.mkfifo(p,0o600)
-            self.assertFalse(send_fifo(p))
-            fd=os.open(p,os.O_RDONLY|os.O_NONBLOCK)
-            try:
-                self.assertTrue(send_fifo(p));self.assertEqual(os.read(fd,3),b"GO\n")
-            finally:os.close(fd)
-            fake=Path(d)/"file";fake.write_bytes(b"untouched")
-            with self.assertRaises(ValueError):send_fifo(fake)
-            self.assertEqual(fake.read_bytes(),b"untouched")
+    def test_control_handshake(self):
+        control=Control(0)
+        try:
+            self.assertFalse(control.send())
+            addr=control.listener.getsockname()
+            self.assertEqual(addr[0],"127.0.0.1")
+            with socket.create_connection(addr,timeout=2) as client:
+                client.sendall(b"IDROID-")
+                control.pump();self.assertFalse(control.send())
+                client.sendall(b"GROUP1\n")
+                control.pump();self.assertTrue(control.send())
+                self.assertEqual(client.recv(3),b"GO\n")
+                self.assertFalse(control.send())
+        finally:control.close()
+    def test_control_reject_invalid_hello(self):
+        control=Control(0)
+        try:
+            with socket.create_connection(control.listener.getsockname(),timeout=2) as client:
+                client.sendall(b"WRONG\n");control.pump()
+                self.assertFalse(control.send());self.assertIsNone(control.peer)
+        finally:control.close()
     def test_keycap_layout(self):
         w,h=SIZE;p=bytearray(b"\xc8\xc8\xc8\xff"*(w*h))
         self.assertIsNone(keyboard_grid(frame(p)))
