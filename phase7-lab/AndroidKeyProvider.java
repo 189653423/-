@@ -6,6 +6,7 @@ import android.security.keystore.KeyInfo;
 import android.security.keystore.KeyProperties;
 import java.security.GeneralSecurityException;
 import java.security.KeyStore;
+import java.util.Arrays;
 import javax.crypto.KeyGenerator;
 import javax.crypto.SecretKey;
 import javax.crypto.SecretKeyFactory;
@@ -29,6 +30,13 @@ public final class AndroidKeyProvider {
         } else { hardware = info.isInsideSecureHardware(); }
         if (!hardware || info.getKeySize() != 256)
             throw new GeneralSecurityException("hardware-backed AES-256 unavailable");
+        // Refuse an existing alias with broader or incompatible authorization.
+        // Do not silently regenerate, import, or downgrade a key on failure.
+        if (info.getOrigin() != KeyProperties.ORIGIN_GENERATED ||
+            info.getPurposes() != (KeyProperties.PURPOSE_ENCRYPT | KeyProperties.PURPOSE_DECRYPT) ||
+            !Arrays.equals(info.getBlockModes(), new String[]{KeyProperties.BLOCK_MODE_GCM}) ||
+            !Arrays.equals(info.getEncryptionPaddings(), new String[]{KeyProperties.ENCRYPTION_PADDING_NONE}))
+            throw new GeneralSecurityException("local key authorization mismatch");
         return new KeyEnvelope(key);
     }
     // Invoke only on explicit initialization of an empty local store. Never on read failure.
