@@ -45,6 +45,8 @@ GLYPHS=(
  (.501,.826,"////////////////////////AAAA////////////QkJCAAAAAAAAtLS0////////AAAA////////AAAA////AAAADQ0N////////AAAAz8/PAAAA////////////////AAAA////////////"),
  (.928,.826,"IiIiAAAAAAAAAAAAAAAAAAAA////////////////////////////////AAAAxcXFtbW1AAAA////////////AAAAAAAA////////JSUlAwMD////////MzMzXl5e////////////////////"),
 )
+# Original Files error page, artifact 16740314204, enabled back chevron.
+ERROR_BACK=(.094,.082,"/v7+/v7+/v7+/v7+/v7+EBAQ/v7+/v7+yMjIEBAQJSUl/v7+EBAQEBAQ/v7+/v7+/v7+/v7+LCwsEBAQ/v7+/v7+/v7+/v7+/v7+/v7+ZWVlEBAQb29v/v7+/v7+/v7+/v7+/v7+/v7+EBAQ")
 TARGETS=("account-keyboard","contacts","files","provider")
 def score(frame,patch,dx=.012,dy=.0075):
     w,h,_,pixels,_=frame
@@ -223,7 +225,7 @@ class Journey:
         self.dead_since=None
         self.phase="home";self.since=time.monotonic();self.pid=None;self.attempts=0
         self.observed=False;self.baseline=None;self.before=None;self.last=None;self.confirm=0
-        self.error_retried=False;self.ocr_used=False;self.done=False
+        self.error_retried=False;self.error_back=False;self.ocr_used=False;self.done=False
     def advance(self,phase):
         self.phase=phase;self.since=time.monotonic();self.confirm=0
         print("group1-phase",phase,flush=True)
@@ -244,7 +246,7 @@ class Journey:
         if self.phase=="home":
             if not (self.ready.is_file() and on_home and live is not None and not live.get("pid")):
                 self.since=now;return
-            if elapsed<(25 if self.target=="account-keyboard" else 8):return
+            if elapsed<(60 if self.target=="account-keyboard" else 8):return
             if self.target=="account-keyboard":
                 self.attempts=1;tap(sock,self.d,"settings-tap-1",frame,(.619,.695),scores=home)
                 self.advance("settings-root")
@@ -316,6 +318,12 @@ class Journey:
                 self.error_retried=True
                 tap(sock,self.d,"files-retry",frame,(.50,.626),scores=scores(frame,FILES_ERROR))
                 self.since=now
+            elif self.phase=="app-root" and self.error_retried and not self.error_back and elapsed>=25 and score(frame,ERROR_BACK,.004,.004)<=12:
+                # The actual original Files error view has a back chevron.
+                # Try ordinary navigation to its parent once, not repeated reloads.
+                self.error_back=True
+                tap(sock,self.d,"files-error-back",frame,ERROR_BACK[:2],pid=pid,error_scores=scores(frame,FILES_ERROR),back_score=score(frame,ERROR_BACK,.004,.004))
+                self.before=digest;self.advance("browse")
             return
         if self.phase=="app-root":
             footer=footer_columns(frame)
@@ -326,7 +334,7 @@ class Journey:
                 tap(sock,self.d,"browse-tap",frame,(.78,.942),recents_scores=scores(frame,RECENTS),footer_dark_counts=footer)
                 self.before=digest;self.advance("browse")
         elif self.phase=="browse":
-            if elapsed>=12 and digest!=self.before and not self.ocr_used:
+            if elapsed>=12 and digest!=self.before and not self.ocr_used and not match(frame,FILES_ERROR):
                 self.ocr_used=True;save(self.d,"files-browse",frame,pid=pid)
                 point=local_location_once(frame)
                 if not point:
