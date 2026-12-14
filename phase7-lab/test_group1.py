@@ -101,6 +101,32 @@ class Group1Tests(unittest.TestCase):
             self.assertEqual(m["fileproviderd"]["mach_services"],["stock.service"])
             self.assertEqual(prepared["LaunchDaemons"]["stock"],dict(job,RunAtLoad=True))
             with self.assertRaises(ValueError):eager_original(root,{"LaunchDaemons":{}},["fileproviderd"])
+    def test_provider_inventory_no_identity_changes(self):
+        from group1_provider_inventory import inventory
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d);cache=root/CACHE;cache.parent.mkdir(parents=True)
+            extension=root/"Applications/Fixture.app/PlugIns/Provider.appex"
+            extension.mkdir(parents=True)
+            ident="dev.idroid.fixture.provider"
+            write(extension/"Info.plist",{"CFBundleIdentifier":ident,"CFBundleExecutable":"Provider",
+                "NSExtension":{"NSExtensionPointIdentifier":"com.apple.fileprovider-nonui"}})
+            (extension/"Provider").write_bytes(b"fixture")
+            write(extension.parent.parent/"Info.plist",{"CFBundleIdentifier":"dev.idroid.fixture",
+                "CFBundleExecutable":"Fixture","UIFileSharingEnabled":True,"LSSupportsOpeningDocumentsInPlace":True})
+            (extension.parent.parent/"Fixture").write_bytes(b"fixture")
+            doc={"AppExtensions":{ident:{"Path":"/"+str(extension.relative_to(root))}}}
+            write(root/(str(CACHE)+".orig"),doc);write(cache,doc)
+            before=(extension/"Info.plist").read_bytes()
+            result=inventory(root)
+            self.assertEqual(len(result["provider_extensions"]),1)
+            p=result["provider_extensions"][0]
+            self.assertTrue(p["binary_present"])
+            self.assertEqual(p["prepared_cache_keys"],[ident])
+            self.assertTrue(result["document_sharing_apps"][0]["opening_in_place"])
+            self.assertEqual((extension/"Info.plist").read_bytes(),before)
+            (extension/"Provider").unlink()
+            (extension/"Provider").symlink_to("/etc/passwd")
+            self.assertFalse(inventory(root)["provider_extensions"][0]["binary_present"])
     def test_scanout_integrity(self):
         w,h=SIZE;rgba=b"\x00\x01\x02\xff"*(w*h)
         with tempfile.TemporaryDirectory() as d:
