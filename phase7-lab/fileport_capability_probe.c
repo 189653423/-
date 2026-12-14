@@ -33,7 +33,22 @@ int main(void) {
     if(setsockopt(first,SOL_SOCKET,SO_RCVTIMEO,&tv,sizeof tv))return 1;
     if(!exchange(first,a[1],'A') || !exchange(a[1],second,'B'))return 1;
     puts("fileport-owned-right-payload=pass");
+    mach_port_urefs_t refs=0;
+    kern_return_t kr=mach_port_get_refs(mach_task_self(),name,MACH_PORT_RIGHT_SEND,&refs);
+    printf("diagnostic-fileport-before kr=%d refs=%u\n",kr,refs);
+    if(kr!=KERN_SUCCESS || refs!=1)return 1;
+    if(mach_port_mod_refs(mach_task_self(),name,MACH_PORT_RIGHT_SEND,1)!=KERN_SUCCESS)return 1;
     if(mach_port_deallocate(mach_task_self(),name)!=KERN_SUCCESS)return 1;
+    if(mach_port_get_refs(mach_task_self(),name,MACH_PORT_RIGHT_SEND,&refs)!=KERN_SUCCESS || refs!=1)return 1;
+    int retained=makefd(name);
+    if(retained<0 || !exchange(retained,a[1],'R'))return 1;
+    close(retained);
+    puts("fileport-partial-deallocate-retains-right=pass");
+    if(mach_port_deallocate(mach_task_self(),name)!=KERN_SUCCESS)return 1;
+    refs=0;
+    kr=mach_port_get_refs(mach_task_self(),name,MACH_PORT_RIGHT_SEND,&refs);
+    printf("diagnostic-fileport-after kr=%d refs=%u\n",kr,refs);
+    if(kr==KERN_SUCCESS && refs!=0)return 1;
     errno=0;
     int denied=makefd(name);
     if(denied>=0){close(denied);return 1;}
