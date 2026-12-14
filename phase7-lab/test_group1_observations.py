@@ -1,5 +1,5 @@
 import base64,unittest
-from group1_observations import SIZE,OFFSETS,BROWSE,TEXT_A,TEXT_ABC,TEXT_EMPTY,browse_location,typed_text,StableObservation
+from group1_observations import SIZE,OFFSETS,BROWSE,TEXT_A,TEXT_ABC,TEXT_EMPTY,browse_location,typed_text,StableObservation,LOADING,files_loading
 
 def fixture(refs):
     w,h=SIZE
@@ -15,6 +15,10 @@ def fixture(refs):
     return (w,h,1,p,"fixture")
 
 class ObservationsTests(unittest.TestCase):
+    def test_actual_loading_is_not_directory(self):
+        self.assertTrue(files_loading(fixture(LOADING)))
+        for ref in ((),BROWSE,TEXT_A,TEXT_ABC,TEXT_EMPTY):
+            self.assertFalse(files_loading(fixture(ref)))
     def test_exact_and_reject_wrong_browse(self):
         self.assertEqual(browse_location(fixture(BROWSE)),((.36,.328),[0.0]*6))
         for ref in (TEXT_A,TEXT_ABC,TEXT_EMPTY):
@@ -63,6 +67,22 @@ class JourneyReplayTests(unittest.TestCase):
             # No positive acceptance on a blank/unknown destination.
             clock.return_value=110;j.update(sock,old)
             verify.assert_not_called();self.assertFalse(j.done)
+    def test_loading_never_consumes_destination_recognition(self):
+        import group1_panel as panel
+        from pathlib import Path
+        from unittest.mock import patch,Mock
+        j=panel.Journey(Path("/unused"),Path("/unused"),"files")
+        j.phase="local-location";j.since=0;j.pid=123
+        frame=fixture(LOADING);sock=Mock()
+        with patch.object(panel,"fresh_live",return_value={"pid":123}), patch.object(panel,"stable_pid",return_value=123), patch.object(panel,"home_scores",return_value=[100]*3), patch.object(panel,"matches_home",return_value=False), patch.object(panel,"save") as save, patch.object(panel,"verify_destination_once") as verify, patch.object(panel.time,"monotonic") as clock:
+            for t in (10,45,129):
+                clock.return_value=t;j.update(sock,frame)
+            verify.assert_not_called();save.assert_not_called()
+            self.assertFalse(j.ocr_used);self.assertFalse(j.done)
+            clock.return_value=130;j.update(sock,frame)
+            self.assertEqual(j.phase,"local-loading-timeout")
+            self.assertEqual(save.call_args.args[1],"local-loading-timeout")
+            verify.assert_not_called()
     def test_exact_input_does_not_accept_random_pixel_change(self):
         import group1_panel as panel
         from pathlib import Path
