@@ -1,0 +1,46 @@
+name: Phase 7 credential storage primitive and Android API compatibility (no APK)
+on:
+  push:
+    branches: [stability-apple-services]
+    paths: ['phase7-lab/KeyEnvelope.java', 'phase7-lab/SecureRecordStore.java', 'phase7-lab/SecureRecordStoreTest.java', 'phase7-lab/SecureRecordProcessTest.java', 'phase7-lab/AndroidKeyProvider.java', '.github/workflows/phase7-storage.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  host:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Test actual checked-in encrypted record implementation
+        run: |
+          set -euxo pipefail
+          cd phase7-lab
+          mkdir -p "$RUNNER_TEMP/classes"
+          javac --release 8 -Xlint:all,-options -Werror -d "$RUNNER_TEMP/classes" KeyEnvelope.java SecureRecordStore.java SecureRecordStoreTest.java SecureRecordProcessTest.java
+          java -cp "$RUNNER_TEMP/classes" dev.idroid.phase7.SecureRecordStoreTest
+          java -cp "$RUNNER_TEMP/classes" dev.idroid.phase7.SecureRecordProcessTest
+  android-api:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Compile hardware-backed adapter against actual Android SDK
+        run: |
+          set -euxo pipefail
+          sdk="$ANDROID_HOME/platforms/android-35/android.jar"
+          if [ ! -f "$sdk" ]; then "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35"; fi
+          test -s "$sdk"
+          cd phase7-lab
+          mkdir -p "$RUNNER_TEMP/android-classes"
+          javac --release 8 -Xlint:all,-options,-deprecation -Werror -cp "$sdk" -d "$RUNNER_TEMP/android-classes" KeyEnvelope.java SecureRecordStore.java AndroidKeyProvider.java
+          test -s "$RUNNER_TEMP/android-classes/dev/idroid/phase7/AndroidKeyProvider.class"
+          echo "Android SDK compile only; hardware execution, integration, and credential safety NOT verified."
