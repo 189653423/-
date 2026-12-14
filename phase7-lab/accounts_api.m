@@ -56,7 +56,8 @@ int main(int argc, char **argv) {
     typedef id (*Lookup)(id,SEL,id,NSError *__autoreleasing *);
     Lookup invoke=(Lookup)objc_msgSend;
     NSError *error=nil;
-    NSString *known=@"com.apple.account.iCloud";
+    // Identifier present in stock AppleIDAuthentication and CloudDocs/CloudKit notification metadata.
+    NSString *known=@"com.apple.account.AppleAccount";
 
     // One RPC per process. A blocked type lookup must not prevent the
     // other native calls from executing. No repeated XPC reconnections.
