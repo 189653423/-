@@ -124,6 +124,26 @@ def apply(root):
        (disposition != 17 /*MOVE_SEND*/ && disposition != 19 /*COPY_SEND*/)))
     return false;
   switch (disposition) {""")
+    # A rejected body never enqueues the message, so a temporary destination
+    # COPY_SEND reference must not survive it. Scope this to COPY_SEND only:
+    # full MOVE/right rollback and malformed-body validation are separate work.
+    s = replace_once(s,
+        """          Msg* m;
+          send_err = copyin_msg(buf, a.send_size, a.bits, a.local, a.id, &m, &deallocs);
+          if (!send_err) {
+            m->dest_right = right == R_RECEIVE ? R_SEND : right;
+            enqueue(dest_id, m);
+          }""",
+        """          const uint32_t dest_gen = g->ports[dest_id].gen;
+          Msg* m;
+          send_err = copyin_msg(buf, a.send_size, a.bits, a.local, a.id, &m, &deallocs);
+          if (!send_err) {
+            m->dest_right = right == R_RECEIVE ? R_SEND : right;
+            enqueue(dest_id, m);
+          } else if (remote_disp == 19 /*COPY_SEND*/ && right == R_SEND &&
+                     port_alive(dest_id, dest_gen) && g->ports[dest_id].srights > 0) {
+            drop_send(dest_id);
+          }""")
     # Trace just the synthetic transfer message ID, never ordinary XPC
     # contents or credentials. Distinguish enqueue, copyout and rights loss.
     s = replace_once(s,
