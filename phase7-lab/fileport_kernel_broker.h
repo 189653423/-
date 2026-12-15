@@ -5,6 +5,7 @@
 #include "fileport_broker.h"
 #include "ipc.h"
 #include "proc.h"
+#include "log.h"
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -41,7 +42,7 @@ inline bool clean_fds(int owner,int ready) {
     if(!ent) { int err=errno; closedir(dir); return err==0; }
     char* end=nullptr;
     long n=strtol(ent->d_name,&end,10);
-    if(*end || n<0 || n>INT32_MAX || n==listing || n==owner || n==ready) continue;
+    if(*end || n<0 || n>INT32_MAX || n==listing || n==owner || n==ready || n==kLogFd) continue;
     close(static_cast<int>(n));
   }
 }
