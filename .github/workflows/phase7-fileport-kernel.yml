@@ -38,6 +38,11 @@ jobs:
           for test in SecureRecordStoreTest SecureRecordProcessTest PrivateStoreLifecycleTest PrivateStoreRootPolicyTest; do
             java -cp "$RUNNER_TEMP/storage-classes" "dev.idroid.phase7.$test"
           done
+      - name: HID ring concurrency and bounds regression
+        run: |
+          set -euxo pipefail
+          c++ -std=c++20 -O2 -Wall -Wextra -Werror -pthread -fsanitize=undefined -fno-sanitize-recover=all phase7-lab/test_hid_queue.cpp -o "$RUNNER_TEMP/test-hid-queue"
+          "$RUNNER_TEMP/test-hid-queue"
       - name: Real Linux owner transport with explicit fixture authority
         run: |
           set -euxo pipefail
@@ -51,6 +56,7 @@ jobs:
           python3 "$GITHUB_WORKSPACE/phase7-lab/fileport_kernel_patch.py" "$PWD"
           python3 "$GITHUB_WORKSPACE/phase7-lab/group1_ipc_log_patch.py" "$PWD"
           python3 "$GITHUB_WORKSPACE/phase7-lab/group1_surface_log_patch.py" "$PWD"
+          python3 "$GITHUB_WORKSPACE/phase7-lab/group1_hid_patch.py" "$PWD"
   kernel:
     needs: preflight
     runs-on: ubuntu-24.04
@@ -72,6 +78,7 @@ jobs:
           python3 "$GITHUB_WORKSPACE/phase7-lab/fileport_kernel_patch.py" "$PWD"
           python3 "$GITHUB_WORKSPACE/phase7-lab/group1_ipc_log_patch.py" "$PWD"
           python3 "$GITHUB_WORKSPACE/phase7-lab/group1_surface_log_patch.py" "$PWD"
+          python3 "$GITHUB_WORKSPACE/phase7-lab/group1_hid_patch.py" "$PWD"
           scripts/build.sh
       - uses: actions/upload-artifact@v4
         with:
