@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""CI-only reduce successful/routine IOSurface request tracing.
+"""Reduce routine IOSurface and AppleKeyStore tracing; redact raw key-store requests.
 
 Apply to the pinned upstream tree. Keep actual unsupported-method return
 codes and errors unchanged. No GPU semantics, scheduling, privileges or
@@ -12,7 +12,11 @@ PATCHES={
     "kernel/iokit.cpp": [
         [
             "      if (log_on(Log::kMissing) && !gpu_call && !frame_call) {\n        char hex[400] = {};",
-            "      // Routine IOSurface requests are very frequent. Retain all actual\n      // method-return errors below; raw request tracing is opt-in.\n      const bool routine_surface = cls == \"IOSurfaceRoot\" && !async &&\n                                   (selector == 0 || selector == 9 || selector == 20 || selector == 27);\n      if ((log_on(Log::kTrap) || (log_on(Log::kMissing) && !routine_surface)) && !gpu_call && !frame_call) {\n        char hex[400] = {};"
+            "      // Routine IOSurface requests are very frequent. Retain all actual\n      // method-return errors below; raw request tracing is opt-in.\n      const bool routine_surface = cls == \"IOSurfaceRoot\" && !async &&\n                                   (selector == 0 || selector == 9 || selector == 20 || selector == 27);\n      const bool key_store = cls == \"AppleKeyStore\";\n      if ((log_on(Log::kTrap) || (log_on(Log::kMissing) && !routine_surface && !key_store)) && !gpu_call && !frame_call) {\n        char hex[400] = {};"
+        ],
+        [
+            "        uint32_t n = rq.size > 24 + 120 ? 120 : rq.size - 24;\n        for (uint32_t k = 0; k < n; ++k) snprintf(hex + 3 * k, 4, \"%02x \", rq.body[k]);\n        logf(\"  io_connect_method body(%u): %s\", rq.size, hex);",
+            "        // Never dump key-store request contents, even at trap level.\n        if (!key_store) {\n          uint32_t n = rq.size > 24 + 120 ? 120 : rq.size - 24;\n          for (uint32_t k = 0; k < n; ++k) snprintf(hex + 3 * k, 4, \"%02x \", rq.body[k]);\n          logf(\"  io_connect_method body(%u): %s\", rq.size, hex);\n        }"
         ]
     ],
     "kernel/iosurface.cpp": [
