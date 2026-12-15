@@ -62,7 +62,7 @@ stop_guest() {
   wait "$boot" 2>/dev/null || true
 }
 trap 'stop_guest' EXIT
-live_pid=""; consecutive=0; post=0; observed=0
+live_pid=""; consecutive=0; post=0; observed=0; absent_after_launch=0
 deadline=$((SECONDS+880))
 : > "$RUNNER_TEMP/group1-process.log"
 native="$root/private/var/tmp/phase7-group1-native.log"
@@ -100,6 +100,17 @@ while [ "$SECONDS" -lt "$deadline" ]; do
         printf 'elapsed=%s target=%s pid=%s\n' "$SECONDS" "$app_process" "$current"
         cat "/proc/$current/stat" "/proc/$current/schedstat" "/proc/$current/wchan" 2>/dev/null || true
         printf '\n'
+        # Bounded read-only thread wait/CPU samples. No memory, syscall
+        # arguments, credentials, ptrace or forced wakeups.
+        sampled=0
+        for thread in "/proc/$current/task/"*; do
+          [ -d "$thread" ] || continue
+          printf 'target-thread tid=%s\n' "${thread##*/}"
+          cat "$thread/stat" "$thread/schedstat" "$thread/wchan" 2>/dev/null || true
+          printf '\n'
+          sampled=$((sampled+1))
+          if [ "$sampled" -ge 32 ]; then break; fi
+        done
         if [ "$SERVICE_TARGET" = files ]; then
           for provider_pid in $(pgrep -x fileproviderd || true); do
             if [ "$(readlink "/proc/$provider_pid/exe" 2>/dev/null || true)" = "$IK" ] &&
@@ -133,6 +144,22 @@ while [ "$SECONDS" -lt "$deadline" ]; do
      grep -qx 'local-finished=1' "$root/private/var/tmp/phase7-local-$SERVICE_TARGET.log" 2>/dev/null; then
     echo "group2-fileport-failed-after-independent-ui-observation"
     break
+  fi
+  # Do not spend the remaining boot budget after a confirmed fatal
+  # launch watchdog and disappearance of the target. Preserve all logs.
+  # This is an explicit failure, never an accepted recovery or retry.
+  if [[ "$SERVICE_TARGET" == files || "$SERVICE_TARGET" == contacts ]] &&
+     [ -f "$panel/launch-trigger.json" ] && [ -z "$current" ]; then
+    absent_after_launch=$((absent_after_launch+1))
+    bundle=com.apple.DocumentsApp
+    if [ "$SERVICE_TARGET" = contacts ]; then bundle=com.apple.MobileAddressBook; fi
+    if [ "$absent_after_launch" -ge 10 ] &&
+       grep -Fq "watchdog transgression: app<$bundle(" "$RUNNER_TEMP/group1-boot.log"; then
+      echo "group1-confirmed-target-watchdog=$bundle"
+      break
+    fi
+  else
+    absent_after_launch=0
   fi
   if [ -f "$panel/delete-timeout.json" ]; then
     echo "group1-native-backspace-unverified"
