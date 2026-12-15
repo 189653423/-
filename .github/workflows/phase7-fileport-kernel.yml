@@ -13,8 +13,8 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: phase7-fileport-kernel-${{ github.ref }}
-  cancel-in-progress: true
+  group: phase7-fileport-kernel-${{ github.ref }}-${{ inputs.scope || 'full' }}
+  cancel-in-progress: false
 env:
   PHASE7_SCOPE: ${{ inputs.scope || 'full' }}
   NDK_VERSION: 29.0.14206865
