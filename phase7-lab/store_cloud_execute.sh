@@ -9,6 +9,12 @@ dkill
 dput build/android/ikernel "$IK"
 scripts/prepare-data.sh
 build/host/fwprep job -root "$root"
+# Restore the pristine prepared caches from before Group 1 staging. The root
+# is disposable and has never been connected to any external network.
+test -s "$RUNNER_TEMP/phase7-stock-launchd.plist"
+test -s "$RUNNER_TEMP/phase7-stock-disabled.plist"
+cp "$RUNNER_TEMP/phase7-stock-launchd.plist" "$root/System/Library/xpc/launchd.plist"
+cp "$RUNNER_TEMP/phase7-stock-disabled.plist" "$root/private/var/db/com.apple.xpc.launchd/disabled.plist"
 for probe in account-startup store-cloud-startup; do
     install -D -m 0755 "build/guest/$probe" "$root/usr/local/bin/$probe"
 done
