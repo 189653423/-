@@ -5,7 +5,7 @@ from pathlib import Path
 from check_local_services import check as check_local
 from group1_panel import (SIZE,CONTACTS,FILES_ERROR,RECENTS,TUTORIAL,
                          match,field_pixels,deletion_pixels,difference,observed_keyboard,ERROR_BACK,score)
-from group1_contract import parse_destination,destination_header,provider_negative,delete_observation
+from group1_contract import parse_destination,destination_header,provider_negative,delete_observation,target_watchdogs
 from group1_observations import browse_location,typed_text
 from panel_service_keyboard import matches_form,form_scores
 
@@ -47,7 +47,7 @@ def check(directory,target,app_path,pid,post):
     add("native-target",f"exec {app_path}: dyld " in boot)
     add("native-same-pid-survival",int(pid)>0 and int(post)>=35)
     add("all-scheduled-original-daemons",all(f'exec {v["executable"]}: dyld ' in boot for v in manifest["daemons"].values()))
-    add("no-target-scene-watchdog",not any("scene-create watchdog transgression" in x and Path(app_path).name in x for x in boot.splitlines()))
+    add("no-target-scene-watchdog",not target_watchdogs(boot,target))
     native=(directory/"group1-native.log").read_text(errors="replace") if (directory/"group1-native.log").exists() else ""
     if target!="account-keyboard":
         add("native-loopback-control",native.count("group1-control-connected=1")==1)
@@ -132,9 +132,7 @@ if __name__=="__main__":
                 out["failure_stage"]="native-backspace-no-confirmed-character-deletion"
             elif sys.argv[2] in ("account-keyboard","files","contacts"):
                 boot=(directory/"group1-boot.log").read_text(errors="replace")
-                bundle={"account-keyboard":"com.apple.Preferences","files":"com.apple.DocumentsApp","contacts":"com.apple.MobileAddressBook"}[sys.argv[2]]
-                watchdogs=[line for line in boot.splitlines() if
-                    "watchdog transgression" in line and bundle+"(" in line]
+                watchdogs=target_watchdogs(boot,sys.argv[2])
                 if watchdogs:
                     out["failure_stage"]={"account-keyboard":"native-settings-watchdog","files":"native-files-watchdog","contacts":"native-contacts-watchdog"}[sys.argv[2]]
                     out["watchdog_count"]=len(watchdogs)
