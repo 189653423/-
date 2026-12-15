@@ -101,6 +101,23 @@ class Group1Tests(unittest.TestCase):
             self.assertEqual(m["fileproviderd"]["mach_services"],["stock.service"])
             self.assertEqual(prepared["LaunchDaemons"]["stock"],dict(job,RunAtLoad=True))
             with self.assertRaises(ValueError):eager_original(root,{"LaunchDaemons":{}},["fileproviderd"])
+    def test_fileport_service_is_only_added_to_synthetic_job(self):
+        from group1_stage import add_fileport_service,FILEPORT_JOB,FILEPORT_SERVICE
+        probe={"Label":"dev.idroid.phase7.group1.fileport",
+               "ProgramArguments":["/usr/local/bin/fileport-capability-probe"],
+               "UserName":"mobile","RunAtLoad":True}
+        stock={"Label":"stock","UserName":"root","MachServices":{"stock.service":True}}
+        jobs={FILEPORT_JOB:copy.deepcopy(probe),"stock":copy.deepcopy(stock)}
+        add_fileport_service(jobs)
+        self.assertEqual(jobs["stock"],stock)
+        self.assertEqual(jobs[FILEPORT_JOB],dict(probe,MachServices={FILEPORT_SERVICE:True}))
+        with self.assertRaises(ValueError):add_fileport_service(jobs)
+        for wrong in (dict(probe,UserName="root"),dict(probe,ProgramArguments=["/bin/other"]),dict(probe,Label="stock")):
+            with self.assertRaises(ValueError):add_fileport_service({FILEPORT_JOB:wrong})
+        jobs={FILEPORT_JOB:copy.deepcopy(probe),"stock":dict(stock,MachServices={FILEPORT_SERVICE:True})}
+        before=copy.deepcopy(jobs)
+        with self.assertRaises(ValueError):add_fileport_service(jobs)
+        self.assertEqual(jobs,before)
     def test_provider_inventory_no_identity_changes(self):
         from group1_provider_inventory import inventory
         with tempfile.TemporaryDirectory() as d:
