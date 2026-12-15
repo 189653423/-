@@ -53,7 +53,7 @@ def eager_original(root,prepared,names):
         result[name]={"label":stock["Label"],"executable":wanted,"mach_services":active}
     return result
 
-def stage(root,target):
+def stage(root,target,*,fileport_owner=False):
     root=root.resolve(strict=True)
     if target not in TARGETS: raise ValueError("invalid target")
     manifest=prepare(root)
@@ -97,6 +97,14 @@ def stage(root,target):
         "ProcessType":"Background","ProgramArguments":[probe],
         "StandardOutPath":"/private/var/tmp/phase7-fileport-capability.log",
         "StandardErrorPath":"/private/var/tmp/phase7-fileport-capability.log"}
+    if fileport_owner:
+        # Only the disposable Group 2 job owns this synthetic service.
+        # Do not replace existing service names or grant new privileges.
+        service="dev.idroid.phase7.fileport-transfer"
+        if any(isinstance(j,dict) and service in j.get("MachServices",{})
+               for j in jobs.values() if isinstance(j,dict) and isinstance(j.get("MachServices",{}),dict)):
+            raise ValueError("duplicate synthetic Mach service")
+        jobs["/System/Library/LaunchDaemons/"+label+".plist"]["MachServices"]={service:True}
     write(root/CACHE,prepared)
     return {"target":target,"daemons":daemons,"accounts":manifest["account_jobs"],
             "scope":"original service scheduling and isolated functional checks; no credentials or cloud data"}
@@ -106,5 +114,6 @@ if __name__=="__main__":
     p.add_argument("root",type=Path)
     p.add_argument("target",choices=TARGETS)
     p.add_argument("--disposable-offline",action="store_true",required=True)
+    p.add_argument("--fileport-owner",action="store_true",help="Group 2 disposable synthetic rendezvous only")
     a=p.parse_args()
-    print(json.dumps(stage(a.root,a.target),indent=2,sort_keys=True))
+    print(json.dumps(stage(a.root,a.target,fileport_owner=a.fileport_owner),indent=2,sort_keys=True))
