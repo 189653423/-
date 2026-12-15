@@ -7,7 +7,7 @@ namespace idroid::vnode_watch {
 // External serialization required. A single level-triggered inotify fd
 // serves all subscriptions in one process. Slots are owned by knotes.
 template<size_t Max> class Shared {
-  struct Slot { int wd=0; int target=-1; struct stat previous{}; };
+  struct Slot { int wd=0; int target=0; struct stat previous{}; bool terminal=false; };
   Slot slots_[Max]{};
   size_t end_=0;
   int fd_=-1;
@@ -58,7 +58,7 @@ public:
       if(!shared)(void)inotify_rm_watch(fd_,wd);
       return EBADF;
     }
-    slots_[i]={wd,target,before};
+    slots_[i]={wd,target,before,false};
     if(end_<i+1)end_=i+1;
     return 0;
   }
@@ -100,7 +100,8 @@ public:
         s.previous=st;
         // IN_IGNORED means the kernel removed this inode watch. Never attach
         // a new subscription to a retired watch without a fresh add.
-        if(e.mask&IN_IGNORED){s.wd=0;emit(i,notes,notes?0:ESTALE);}
+        if(notes&(Delete|Revoke))s.terminal=true;
+        if(e.mask&IN_IGNORED){s.wd=0;if(notes||!s.terminal)emit(i,notes,s.terminal?0:ESTALE);}
         else if(notes)emit(i,notes,0);
       }
       trim();
