@@ -82,6 +82,45 @@ typedef struct {
     mach_msg_body_t body;
     mach_msg_port_descriptor_t descriptor;
 } fileport_message;
+// Kernel objects are send-right-only: MAKE_SEND and MAKE_SEND_ONCE
+// must not manufacture rights from a fileport name.
+static int verify_dispositions(makeport_fn makeport,makefd_fn makefd) {
+    int p[2];
+    mach_port_t fp=MACH_PORT_NULL, dest=MACH_PORT_NULL;
+    if(socketpair(AF_UNIX,SOCK_STREAM,0,p) || makeport(p[0],&fp))return 0;
+    close(p[0]);
+    if(mach_port_allocate(mach_task_self(),MACH_PORT_RIGHT_RECEIVE,&dest)!=KERN_SUCCESS ||
+       mach_port_insert_right(mach_task_self(),dest,dest,MACH_MSG_TYPE_MAKE_SEND)!=KERN_SUCCESS)return 0;
+    const unsigned invalid[]={MACH_MSG_TYPE_MAKE_SEND,MACH_MSG_TYPE_MAKE_SEND_ONCE};
+    int passed=1;
+    for(unsigned i=0;i<sizeof invalid/sizeof invalid[0];++i) {
+        fileport_message msg;
+        memset(&msg,0,sizeof msg);
+        msg.header.msgh_bits=MACH_MSGH_BITS(MACH_MSG_TYPE_COPY_SEND,0)|MACH_MSGH_BITS_COMPLEX;
+        msg.header.msgh_size=sizeof msg;
+        msg.header.msgh_remote_port=dest;
+        msg.header.msgh_id=0x4651;
+        msg.body.msgh_descriptor_count=1;
+        msg.descriptor.name=fp;
+        msg.descriptor.disposition=invalid[i];
+        msg.descriptor.type=MACH_MSG_PORT_DESCRIPTOR;
+        mach_msg_return_t kr=mach_msg(&msg.header,MACH_SEND_MSG|MACH_SEND_TIMEOUT,sizeof msg,0,MACH_PORT_NULL,3000,MACH_PORT_NULL);
+        mach_port_urefs_t refs=0;
+        kern_return_t ref_kr=mach_port_get_refs(mach_task_self(),fp,MACH_PORT_RIGHT_SEND,&refs);
+        printf("fileport-invalid-disposition type=%u kr=%#x ref_kr=%d refs=%u\n",invalid[i],kr,ref_kr,refs);
+        if(kr!=MACH_SEND_INVALID_RIGHT || ref_kr!=KERN_SUCCESS || refs!=1)passed=0;
+    }
+    int fd=makefd(fp);
+    if(fd<0 || !exchange(fd,p[1],'V'))passed=0;
+    if(fd>=0)close(fd);
+    if(mach_port_destroy(mach_task_self(),dest)!=KERN_SUCCESS)passed=0;
+    if(mach_port_deallocate(mach_task_self(),fp)!=KERN_SUCCESS)passed=0;
+    if(!closed_peer(p[1]))passed=0;
+    close(p[1]);
+    if(passed)puts("fileport-invalid-dispositions-rejected=pass");
+    return passed;
+}
+
 static int verify_transfer(makeport_fn makeport,makefd_fn makefd) {
     mach_port_t rendezvous=MACH_PORT_NULL, parent_name=MACH_PORT_NULL;
     int p[2], foreign[2];
@@ -246,11 +285,13 @@ int main(void) {
     if(!verify_copyout(makeport)) { puts("fileport-capability-failed=copyout"); return 1; }
     // Independent capacity check must execute even when transfer fails. Never
     // print the final acceptance marker unless both scenarios actually pass.
+    int dispositions=verify_dispositions(makeport,makefd);
+    if(!dispositions)puts("fileport-dispositions-failed=1");
     int transferred=verify_transfer(makeport,makefd);
     if(!transferred)puts("fileport-transfer-failed=1");
     int reused=verify_reuse(makeport);
-    if(!transferred || !reused) {
-        printf("fileport-capability-failed=transfer-%d-reuse-%d\n",transferred,reused);
+    if(!dispositions || !transferred || !reused) {
+        printf("fileport-capability-failed=dispositions-%d-transfer-%d-reuse-%d\n",dispositions,transferred,reused);
         return 1;
     }
     puts("fileport-capability-finished=1");
