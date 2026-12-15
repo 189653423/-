@@ -104,6 +104,7 @@ jobs:
     env:
       IDROID_TARGET: local
       SERVICE_TARGET: ${{ matrix.target }}
+      IDROID_NATIVE_FILEPORT_GROUP2: '1'
     steps:
       - uses: actions/checkout@v4
       - run: bash staging/materialize.sh "$RUNNER_TEMP/idroid-src"
@@ -164,10 +165,11 @@ jobs:
       - name: Execute the complete group 1 target in native isolated firmware
         run: bash "$GITHUB_WORKSPACE/phase7-lab/group1_execute.sh"
       - name: Require actual native lifetime, transfer and isolation negative-control markers
+        if: always()
         run: |
           set -euxo pipefail
           log="$RUNNER_TEMP/fileport-capability.log"
-          for marker in fileport-final-right-reclaims=pass fileport-readonly-shared-offset-cloexec=pass fileport-copyout-failure-reclaims=pass fileport-foreign-name-rejected=pass fileport-queued-right-survives-exporter-exit=pass fileport-8192-native-lifecycles=pass fileport-capability-finished=1; do
+          for marker in fileport-final-right-reclaims=pass fileport-readonly-shared-offset-cloexec=pass fileport-copyout-failure-reclaims=pass fileport-invalid-dispositions-rejected=pass fileport-foreign-name-rejected=pass fileport-queued-right-payload=pass fileport-transferred-final-eof=pass fileport-queued-right-survives-exporter-exit=pass fileport-8192-native-lifecycles=pass fileport-capability-finished=1; do
             grep -Fxq "$marker" "$log"
           done
           echo "Native fileport lifetime scope passed. Shared Mach arena is NOT a hostile-code boundary; credentials forbidden." >> "$GITHUB_STEP_SUMMARY"
