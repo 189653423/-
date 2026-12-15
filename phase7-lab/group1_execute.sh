@@ -11,6 +11,11 @@ install -D -m 0755 build/guest/idroid-dns "$root/usr/libexec/idroid-dns"
 install -D -m 0755 build/guest/idroid-installd "$root/usr/libexec/idroid-installd"
 scripts/prepare-data.sh
 build/host/fwprep job -root "$root"
+if [ "${IDROID_NATIVE_FILEPORT_GROUP2:-0}" = 1 ]; then
+  # The second, background-only boot must not inherit Group 1 job changes.
+  cp "$root/System/Library/xpc/launchd.plist" "$RUNNER_TEMP/phase7-stock-launchd.plist"
+  cp "$root/private/var/db/com.apple.xpc.launchd/disabled.plist" "$RUNNER_TEMP/phase7-stock-disabled.plist"
+fi
 for probe in account-startup group1-native local-services socket-identity-probe fileport-capability-probe; do
   install -D -m 0755 "build/guest/$probe" "$root/usr/local/bin/$probe"
 done
