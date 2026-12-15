@@ -44,13 +44,36 @@ public final class SecureRecordStoreTest {
             for(String s:new String[]{"../escape","/absolute",".","a/b","","a.key"})reject(()->store.get(s));
             Files.createSymbolicLink(root.resolve("link.key"),root.resolve("item.key"));
             reject(()->store.get("link"));
+            reject(()->store.put("link",new byte[]{1}));
+            reject(()->store.remove("link"));
+            check(Files.isSymbolicLink(root.resolve("link.key")));
+            byte[] original=store.get("item");
             Files.setPosixFilePermissions(root.resolve("item.key"),PosixFilePermissions.fromString("rw-r--r--"));
             reject(()->store.get("item"));
+            reject(()->store.put("item",new byte[]{1}));
+            reject(()->store.remove("item"));
+            Files.setPosixFilePermissions(root.resolve("item.key"),PosixFilePermissions.fromString("rw-------"));
             Files.setPosixFilePermissions(root,PosixFilePermissions.fromString("rwxr-xr-x"));
             reject(()->new SecureRecordStore(root,new KeyEnvelope(key),"profileA"));
+            reject(()->store.get("item"));
+            reject(()->store.put("item",new byte[]{1}));
+            reject(()->store.remove("item"));
             Files.setPosixFilePermissions(root,PosixFilePermissions.fromString("rwx------"));
+            check(Arrays.equals(original,store.get("item")));
+            Path live=Files.createDirectory(root.resolve("identity"),PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rwx------")));
+            SecureRecordStore held=new SecureRecordStore(live,new KeyEnvelope(key),"profileA");
+            held.put("item",original);
+            check(Files.readAttributes(live,java.nio.file.attribute.BasicFileAttributes.class).fileKey()!=null);
+            Path saved=Files.move(live,root.resolve("identity-old"));
+            Files.createDirectory(live,PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rwx------")));
+            Files.copy(saved.resolve("item.key"),live.resolve("item.key"),java.nio.file.StandardCopyOption.COPY_ATTRIBUTES);
+            reject(()->held.get("item"));
+            reject(()->held.put("item",new byte[]{1}));
+            reject(()->held.remove("item"));
+            check(Arrays.equals(original,new SecureRecordStore(saved,new KeyEnvelope(key),"profileA").get("item")));
+            check(Arrays.equals(original,new SecureRecordStore(live,new KeyEnvelope(key),"profileA").get("item")));
             store.remove("item");reject(()->store.get("item"));
-            System.out.println("PASS: 256 atomic record replacements/reopens; 1024 context/delete rejections; 11 additional negative checks");
+            System.out.println("PASS: 256 atomic record replacements/reopens; 1024 context/delete rejections; symlink, permission and directory replacement rejection");
         } finally {
             try(java.util.stream.Stream<Path> paths=Files.walk(root)){
                 for(Path p:(Iterable<Path>)paths.sorted(Comparator.reverseOrder())::iterator)Files.deleteIfExists(p);
