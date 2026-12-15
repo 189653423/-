@@ -10,6 +10,14 @@ on:
         type: choice
         options: [host, services, files, full]
         default: host
+  workflow_call:
+    inputs:
+      scope:
+        type: string
+        required: true
+    secrets:
+      ANDROID_KEYSTORE:
+        required: false
 permissions:
   contents: read
 concurrency:
@@ -25,6 +33,9 @@ jobs:
     timeout-minutes: 8
     steps:
       - uses: actions/checkout@v4
+      - name: Validate requested scope
+        run: |
+          case "$PHASE7_SCOPE" in host|services|files|full) ;; *) exit 2 ;; esac
       - name: Short host-only syntax, local-directory label and individual deletion regressions
         run: |
           cd phase7-lab
@@ -71,7 +82,7 @@ jobs:
           python3 "$GITHUB_WORKSPACE/phase7-lab/group1_hid_patch.py" "$PWD"
           python3 "$GITHUB_WORKSPACE/phase7-lab/group1_vnode_patch.py" "$PWD"
   kernel:
-    if: github.event_name != 'workflow_dispatch' || inputs.scope != 'host'
+    if: (inputs.scope || 'full') != 'host'
     needs: preflight
     runs-on: ubuntu-24.04
     timeout-minutes: 25
@@ -101,7 +112,7 @@ jobs:
           path: ${{ runner.temp }}/idroid-src/build/android/ikernel
           if-no-files-found: error
   guest-binaries:
-    if: github.event_name != 'workflow_dispatch' || inputs.scope != 'host'
+    if: (inputs.scope || 'full') != 'host'
     needs: preflight
     # Two macos-15 ARM jobs were cancelled with no runner assigned.
     # Host architecture is independent of the iPhoneOS arm64e target.
@@ -292,7 +303,7 @@ jobs:
   # The called workflow is read-only and packages only after native acceptance.
   local-apk-candidate:
     needs: [execute]
-    if: success() && github.ref == 'refs/heads/stability-apple-services' && (github.event_name != 'workflow_dispatch' || inputs.scope == 'full')
+    if: success() && github.ref == 'refs/heads/stability-apple-services' && (inputs.scope || 'full') == 'full'
     uses: ./.github/workflows/apk.yml
     with:
       phase7_local_candidate: true
