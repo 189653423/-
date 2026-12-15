@@ -44,12 +44,23 @@ public final class PrivateStoreLifecycleTest {
             PrivateStoreLifecycle lifecycle=new PrivateStoreLifecycle(normal,keys);
             reject(()->lifecycle.openExisting());
             check(keys.creates==0 && keys.opens==0);
+            check(!Files.exists(normal.resolve("idroid-secure-v1.lock"),LinkOption.NOFOLLOW_LINKS));
+            check(!Files.exists(normal.resolve("idroid-secure-v1"),LinkOption.NOFOLLOW_LINKS));
             byte[] value={2,4,8,16};
             lifecycle.initialize().put("synthetic",value);
             check(keys.creates==1);
             reject(()->lifecycle.initialize());
             check(keys.creates==1);
             check(Arrays.equals(value,new PrivateStoreLifecycle(normal,keys).openExisting().get("synthetic")));
+            Path lock=normal.resolve("idroid-secure-v1.lock");
+            Path savedLock=Files.move(lock,normal.resolve("saved.lock"));
+            int opensBefore=keys.opens;
+            try {
+                reject(()->lifecycle.openExisting());
+                check(!Files.exists(lock,LinkOption.NOFOLLOW_LINKS));
+                check(keys.creates==1 && keys.opens==opensBefore);
+            } finally { Files.move(savedLock,lock); }
+            check(Arrays.equals(value,lifecycle.openExisting().get("synthetic")));
             SecretKey saved=keys.key;
             keys.key=null;
             reject(()->lifecycle.openExisting());
