@@ -16,7 +16,7 @@ jobs:
         with:
           distribution: temurin
           java-version: '21'
-      - name: Test actual checked-in encrypted record implementation
+      - name: Test authenticated store identity and encrypted record implementation
         run: |
           set -euxo pipefail
           cd phase7-lab
