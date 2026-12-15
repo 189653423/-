@@ -9,6 +9,17 @@
 name: APK
 
 on:
+  workflow_call:
+    inputs:
+      phase7_local_candidate:
+        type: boolean
+        required: true
+      allow_fresh_signing:
+        type: boolean
+        default: false
+    secrets:
+      ANDROID_KEYSTORE:
+        required: true
   workflow_dispatch:
     inputs:
       allow_fresh_signing:
@@ -28,7 +39,7 @@ permissions:
 
 jobs:
   build:
-    if: github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'workflow_dispatch' || (inputs.phase7_local_candidate == true && github.ref == 'refs/heads/stability-apple-services')
     runs-on: xcode-27
     timeout-minutes: 120
     env:
@@ -53,6 +64,16 @@ jobs:
           fi
       - name: Restore reviewed source
         run: bash staging/materialize.sh .
+
+      - name: Apply tested local Phase 7 kernel changes
+        if: inputs.phase7_local_candidate == true
+        run: |
+          set -euxo pipefail
+          python3 phase7-lab/socket_identity_patch.py "$PWD"
+          python3 phase7-lab/fileport_kernel_patch.py "$PWD"
+          python3 phase7-lab/group1_ipc_log_patch.py "$PWD"
+          python3 phase7-lab/group1_surface_log_patch.py "$PWD"
+          # Do not install synthetic lab daemons or restore Apple account jobs.
 
       - name: Toolchains
         run: |
@@ -165,7 +186,8 @@ jobs:
 
       - name: APK
         env:
-          VERSION_NAME: stability-phase1
+          VERSION_NAME: ${{ inputs.phase7_local_candidate && 'stability-phase7-local-candidate' || 'stability-phase1' }}
+          PHASE7_CANDIDATE: ${{ inputs.phase7_local_candidate }}
         run: |
           set -o pipefail
           scripts/build-apk.sh | tee build/apk.log
@@ -174,6 +196,12 @@ jobs:
           NAME=iDroid-Stability-${GITHUB_REF_NAME//\//-}
           [[ "$GITHUB_REF" == refs/tags/* ]] || NAME=iDroid-Stability-$(git rev-parse --short HEAD)
           mkdir -p out && cp build/apk/idroid.apk "out/$NAME.apk"
+          if [ "$PHASE7_CANDIDATE" = true ]; then
+            CANDIDATE=iDroid-Phase7-LOCAL-CANDIDATE-$(git rev-parse --short HEAD)
+            mv "out/$NAME.apk" "out/$CANDIDATE.apk"
+            NAME="$CANDIDATE"
+            printf '%s\n' 'LOCAL TEST CANDIDATE ONLY — NOT COMPLETED PHASE 7.' 'Do not enter real Apple credentials or personal data.' 'Host/native guest local acceptance is not hostile-code isolation or physical Android-device acceptance.' 'Apple account authorization, licensed App Store downloads, iCloud sync and secure key storage are not certified.' > out/PHASE7_SCOPE.txt
+          fi
           (cd out && shasum -a 256 "$NAME.apk" | tee "$NAME.apk.sha256")
           echo "NAME=$NAME" >> "$GITHUB_ENV"
 
