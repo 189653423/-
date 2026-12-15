@@ -210,10 +210,38 @@ def tap(sock,directory,name,frame,xy,**extra):
     sock.sendall(struct.pack("<IIIff",TOUCH,0,0,x,y));time.sleep(.12)
     sock.sendall(struct.pack("<IIIff",TOUCH,0,2,x,y))
 
+def local_launch_ready(root,target):
+    """Wait for independent synthetic background probes to finish before UI.
+    This is scheduling only; each probe still has its own acceptance gate.
+    Never bypass real launchd, watchdog, or original application policies.
+    """
+    if target not in ("files","contacts"):
+        return True
+    logdir=root/"private/var/tmp"
+    required={
+        "phase7-account-startup.log":"startup-probe-finished",
+        "phase7-socket-activation.log":"activation=pass",
+        "phase7-local-"+target+".log":"local-finished=1",
+        "phase7-fileport-capability.log":"fileport-capability-finished=1",
+    }
+    # The independent fileport failure must not prevent diagnosing the UI.
+    # It remains a failure of the final combined acceptance.
+    try:
+        for name,marker in required.items():
+            lines=(logdir/name).read_text(errors="replace").splitlines()
+            if marker not in lines and not (name=="phase7-fileport-capability.log" and
+                any(line.startswith("fileport-capability-failed=") for line in lines)):
+                return False
+    except OSError:
+        return False
+    return True
+
 class Journey:
     def __init__(self,directory,root,target,control=None):
         self.d=directory;self.target=target;self.ready=root/"private/var/idroid/home-ready"
         self.control=control
+        self.root=root
+        self.prereqs_ready=False
         self.home_idle=None
         self.dead_since=None
         self.phase="home";self.since=time.monotonic();self.pid=None;self.attempts=0
@@ -258,7 +286,15 @@ class Journey:
         if self.phase=="home":
             if not (self.ready.is_file() and on_home and live is not None and not live.get("pid")):
                 self.since=now;return
-            if elapsed<(60 if self.target=="account-keyboard" else 8):return
+            if self.target in ("files","contacts") and not self.prereqs_ready:
+                self.prereqs_ready=local_launch_ready(self.root,self.target)
+                self.since=now
+                if self.prereqs_ready:
+                    print("group1-local-launch-prerequisites-finished",flush=True)
+                return
+            # A settled original Home and no live target, after background
+            # probes finish, are prerequisites for an ordinary app launch.
+            if elapsed<(60 if self.target=="account-keyboard" else 30):return
             if self.target=="account-keyboard":
                 self.attempts=1;tap(sock,self.d,"settings-tap-1",frame,(.619,.695),scores=home)
                 self.advance("settings-root")
