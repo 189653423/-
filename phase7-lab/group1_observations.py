@@ -84,6 +84,18 @@ def browse_location(frame):
     scores=patch_scores(frame,BROWSE)
     return ((.36,.328),scores) if max(scores)<=15 else None
 
+# Artifact 16898295539, actual selected row after the native tap.
+# Only the three row patches differ from BROWSE. The header, Locations
+# and Recently Deleted remain identical: no directory transition yet.
+BROWSE_SELECTED=BROWSE[:2]+(
+    (.122,.328,.004,.004,"nb/gnb/gAIj/AIj/nb/gnb/gnb/gnb/gnb/gnb/gnb/gnb/gnb/gnb/gnb/gnb/gnb/gnb/gnb/gnb/gnb/gnb/gnb/gnb/gnb/gnb/gnb/gnb/gnb/gnb/gnb/gCYz9AIj/AIj/AIj/nb/g"),
+    (.3,.328,.012,.004,"0dHW0dHW0dHW0dHW0dHW0dHWAAAA0dHWAAAA0dHW0dHW0dHW0dHWAAAA0dHWAAAA0dHW0dHW0dHWAAAAAAAA0dHW0dHW0dHWAAAAAAAA0dHW0dHW0dHW0dHW0dHW0dHWAAAA0dHW0dHW"),
+    (.45,.328,.01,.004,"0dHW0dHW0dHW0dHW0dHW0dHW0dHW0dHW0dHW0dHW0dHW0dHWAAAAAAAA0dHWAAAA0dHW0dHWAAAA0dHWAAAAAAAAdHR20dHWAAAA0dHW0dHWcXF00dHW0dHW0dHW0dHW0dHW0dHW0dHW"),
+)+BROWSE[-1:]
+
+def browse_selected(frame):
+    return max(patch_scores(frame,BROWSE_SELECTED))<=15
+
 def typed_text(frame):
     scores={name:max(patch_scores(frame,refs,caret=True)) for name,refs in
             (("a",TEXT_A),("abc",TEXT_ABC),("",TEXT_EMPTY))}
