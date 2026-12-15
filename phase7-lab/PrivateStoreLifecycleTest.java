@@ -55,7 +55,47 @@ public final class PrivateStoreLifecycleTest {
             reject(()->lifecycle.openExisting());
             check(keys.creates==1);
             keys.key=saved;
+            // A correctly formatted but different key must fail at open,
+            // not after the first secret has already been overwritten.
+            KeyGenerator wrong=KeyGenerator.getInstance("AES");wrong.init(256);
+            keys.key=wrong.generateKey();
+            reject(()->lifecycle.openExisting());
+            check(keys.creates==1);
+            keys.key=saved;
             Path marker=normal.resolve("idroid-secure-v1/.initialized");
+            byte[] authentic=Files.readAllBytes(marker);
+            check(authentic.length==52);
+            int mutations=0;
+            for(int i=0;i<authentic.length;i++) {
+                byte[] bad=authentic.clone();bad[i]^=1;
+                Files.write(marker,bad);
+                reject(()->lifecycle.openExisting());
+                mutations++;
+            }
+            Files.write(marker,authentic);
+            check(Arrays.equals(value,lifecycle.openExisting().get("synthetic")));
+            // Even when two stores use the same test key, records are bound
+            // to their individually generated store identities.
+            Path other=sub(root,"other");
+            TestKeys reused=new TestKeys();
+            PrivateStoreLifecycle secondStore=new PrivateStoreLifecycle(other,new PrivateStoreLifecycle.Keys() {
+                public KeyEnvelope createNew() throws Exception { reused.creates++;return new KeyEnvelope(saved); }
+                public KeyEnvelope openExisting() throws Exception { reused.opens++;return new KeyEnvelope(saved); }
+            });
+            secondStore.initialize();
+            Path record=normal.resolve("idroid-secure-v1/synthetic.key");
+            Path foreign=other.resolve("idroid-secure-v1/synthetic.key");
+            Files.copy(record,foreign,StandardCopyOption.COPY_ATTRIBUTES);
+            reject(()->secondStore.openExisting().get("synthetic"));
+            check(reused.creates==1);
+            secondStore.openExisting().put("synthetic",value);
+            check(Arrays.equals(value,secondStore.openExisting().get("synthetic")));
+            // Replacing an entire authenticated snapshot is outside this
+            // mechanism's guarantee; only independent record copies tested.
+            Files.write(marker,new byte[]{'I','D','S',1});
+            reject(()->lifecycle.openExisting());
+            check(keys.creates==1);
+            System.out.println("PASS: "+mutations+" authenticated marker mutations, wrong key, cross-store record rejection, legacy marker rejection");
             Files.write(marker,new byte[]{1,2});
             int opens=keys.opens;
             reject(()->lifecycle.openExisting());
