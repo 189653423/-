@@ -130,12 +130,13 @@ if __name__=="__main__":
                 out["failure_stage"]="native-local-directory-still-loading"
             elif (directory/"group1-panel/delete-timeout.json").is_file():
                 out["failure_stage"]="native-backspace-no-confirmed-character-deletion"
-            elif sys.argv[2]=="account-keyboard":
+            elif sys.argv[2] in ("account-keyboard","files","contacts"):
                 boot=(directory/"group1-boot.log").read_text(errors="replace")
+                bundle={"account-keyboard":"com.apple.Preferences","files":"com.apple.DocumentsApp","contacts":"com.apple.MobileAddressBook"}[sys.argv[2]]
                 watchdogs=[line for line in boot.splitlines() if
-                    "watchdog transgression" in line and "com.apple.Preferences(" in line]
+                    "watchdog transgression" in line and bundle+"(" in line]
                 if watchdogs:
-                    out["failure_stage"]="native-settings-watchdog"
+                    out["failure_stage"]={"account-keyboard":"native-settings-watchdog","files":"native-files-watchdog","contacts":"native-contacts-watchdog"}[sys.argv[2]]
                     out["watchdog_count"]=len(watchdogs)
             if (directory/"group1-panel/latest.json").is_file():
                 out["last_panel_phase"]=json.loads((directory/"group1-panel/latest.json").read_text()).get("phase")
