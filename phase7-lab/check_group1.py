@@ -6,7 +6,7 @@ from check_local_services import check as check_local
 from group1_panel import (SIZE,CONTACTS,FILES_ERROR,RECENTS,TUTORIAL,
                          match,field_pixels,deletion_pixels,difference,observed_keyboard,ERROR_BACK,score)
 from group1_contract import parse_destination,destination_header,provider_negative,delete_observation,target_watchdogs
-from group1_observations import browse_location,typed_text
+from group1_observations import browse_location,browse_selected,typed_text
 from panel_service_keyboard import matches_form,form_scores
 
 def read_frame(directory,name):
@@ -108,10 +108,10 @@ def check(directory,target,app_path,pid,post):
                 before=browse_location(lframe)
                 add("actual-browse-and-local-row",before is not None and loc["pid"]==int(pid) and tuple((loc["x"],loc["y"]))==before[0] and loc["browse_scores"]==before[1])
                 local_frame,dframe=read_frame(p,"local-destination")
-                add("actual-destination-frame",local_frame["pid"]==int(pid) and dframe[-1]==terminal[-1] and destination_header(dframe) is not None)
+                add("actual-destination-frame",local_frame["pid"]==int(pid) and dframe[-1]==terminal[-1] and destination_header(dframe) is not None and destination_header(dframe)!=destination_header(lframe))
                 labels=parse_destination((p/"local-destination.tsv").read_text(),*SIZE)
                 add("actual-local-destination-labels",labels["passed"] and report["local_labels"]==labels)
-                add("changed-local-screen",terminal[-1]!=lframe[-1] and not match(terminal,RECENTS) and not match(terminal,FILES_ERROR) and browse_location(terminal) is None)
+                add("changed-local-screen",terminal[-1]!=lframe[-1] and not match(terminal,RECENTS) and not match(terminal,FILES_ERROR) and browse_location(terminal) is None and not browse_selected(terminal))
                 scope="native Files local location and meaningful listing plus local Foundation CRUD; not GUI CRUD or cloud synchronization"
     result={"target":target,"passed":all(assertions.values()),"assertions":assertions,"scope":scope}
     if target=="provider":
@@ -128,6 +128,8 @@ if __name__=="__main__":
         try:
             if (directory/"group1-panel/local-loading-timeout.json").is_file():
                 out["failure_stage"]="native-local-directory-still-loading"
+            elif (directory/"group1-panel/local-selection-timeout.json").is_file():
+                out["failure_stage"]="native-browse-selection-did-not-transition"
             elif (directory/"group1-panel/delete-timeout.json").is_file():
                 out["failure_stage"]="native-backspace-no-confirmed-character-deletion"
             elif sys.argv[2] in ("account-keyboard","files","contacts"):
