@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="dev.idroid.phase7.hardwareprobe">
+    <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="35"/>
+    <application android:label="iDroid synthetic hardware probe"
+        android:allowBackup="false" android:debuggable="false"
+        android:usesCleartextTraffic="false"/>
+    <instrumentation android:name="dev.idroid.phase7.AndroidHardwareProbe"
+        android:targetPackage="dev.idroid.phase7.hardwareprobe"
+        android:functionalTest="true"/>
+</manifest>
