@@ -12,7 +12,7 @@ from panel_ui import atomic,home_scores,matches_home,SIZE,OFFSETS,TOUCH
 from panel_services import settings_scores,matches_settings,save_json
 from panel_service_keyboard import sheet_scores,matches_sheet,form_scores,matches_form,fresh_live,stable_pid
 
-from group1_observations import browse_location,typed_text,StableObservation,files_loading,_neutral_caret
+from group1_observations import browse_location,browse_selected,typed_text,StableObservation,files_loading,_neutral_caret
 from group1_contract import destination_header,parse_destination,delete_observation
 
 KEY=0x594b4449
@@ -249,6 +249,8 @@ class Journey:
         self.error_retried=False;self.error_back=False;self.ocr_used=False;self.done=False
         self.route_stable=StableObservation()
         self.loading_stable=StableObservation()
+        self.selection_stable=StableObservation()
+        self.source_header=None
         self.delete_index=0;self.delete_sequence=None;self.delete_mode=None
         self.delete_modes=[];self.delete_before=None
     def advance(self,phase):
@@ -375,10 +377,12 @@ class Journey:
         if not pid or on_home:
             self.route_stable.update(now,None,False,3)
             self.loading_stable.update(now,None,False,120)
+            self.selection_stable.update(now,None,False,120)
             return
         if self.pid is None:self.pid=pid
         if pid!=self.pid or elapsed<5:
             self.loading_stable.update(now,None,False,120)
+            self.selection_stable.update(now,None,False,120)
             return
         if self.target=="contacts":
             if match(frame,CONTACTS):
@@ -393,12 +397,13 @@ class Journey:
             if self.route_stable.update(now,(pid,"browse"),loc is not None,3):
                 point,ss=loc
                 tap(sock,self.d,"local-location-tap",frame,point,label="On My iPhone",browse_scores=ss,pid=pid)
-                self.before=digest;self.advance("local-location")
+                self.before=digest;self.source_header=destination_header(frame);self.advance("local-location")
                 return
         if match(frame,FILES_ERROR):
             if self.phase=="local-location":
                 self.route_stable.update(now,None,False,10)
                 self.loading_stable.update(now,None,False,120)
+                self.selection_stable.update(now,None,False,120)
             if self.phase=="app-root" and not self.error_retried:
                 self.error_retried=True
                 tap(sock,self.d,"files-retry",frame,(.50,.626),scores=scores(frame,FILES_ERROR))
@@ -429,9 +434,18 @@ class Journey:
                 return
             if loading:
                 self.route_stable.update(now,None,False,10)
+                self.selection_stable.update(now,None,False,120)
                 return
             hdr=destination_header(frame)
-            valid=bool(hdr) and digest!=self.before and browse_location(frame) is None and not match(frame,RECENTS) and elapsed>=30
+            # A selected row is still Browse, not a loaded destination.
+            # Do not consume the recognition attempt on the unchanged title.
+            still_browse=(browse_selected(frame) or browse_location(frame) is not None or
+                          (self.source_header is not None and hdr==self.source_header))
+            if self.selection_stable.update(now,(pid,"browse"),still_browse,120):
+                save(self.d,"local-selection-timeout",frame,pid=pid,reason="browse-not-transitioned",observed_seconds=120)
+                self.advance("local-selection-timeout")
+                return
+            valid=bool(hdr) and digest!=self.before and not still_browse and not match(frame,RECENTS) and elapsed>=30
             if self.route_stable.update(now,(pid,hdr),valid,10) and not self.ocr_used:
                 self.ocr_used=True
                 save(self.d,"local-destination",frame,pid=pid)
