@@ -74,6 +74,7 @@ jobs:
           python3 phase7-lab/group1_ipc_log_patch.py "$PWD"
           python3 phase7-lab/group1_surface_log_patch.py "$PWD"
           python3 phase7-lab/group1_hid_patch.py "$PWD"
+          python3 phase7-lab/group1_vnode_patch.py "$PWD"
           # Do not install synthetic lab daemons or restore Apple account jobs.
 
       - name: Toolchains
