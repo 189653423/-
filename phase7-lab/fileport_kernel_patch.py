@@ -110,6 +110,43 @@ def apply(root):
     s = replace_once(s,
         "k == mig::Kobj::kVoucher || k == mig::Kobj::kEventlink || k == mig::Kobj::kTaskIdentityToken;",
         "k == mig::Kobj::kVoucher || k == mig::Kobj::kEventlink || k == mig::Kobj::kTaskIdentityToken ||\n         k == mig::Kobj::kFileport;")
+    # A fileport has no receive right. It can move/copy an existing send
+    # right but must not synthesize a fresh send or send-once capability.
+    s = replace_once(s,
+        """  uint32_t id = e->port;
+  Port& p = g->ports[id];
+  switch (disposition) {""",
+        """  uint32_t id = e->port;
+  if (!id || id >= kMaxPorts) return false;
+  Port& p = g->ports[id];
+  if (p.kind == Kind::kKobj && p.kobj == mig::Kobj::kFileport &&
+      (!e->send_urefs || !port_alive(id, e->port_gen) ||
+       (disposition != 17 /*MOVE_SEND*/ && disposition != 19 /*COPY_SEND*/)))
+    return false;
+  switch (disposition) {""")
+    # Trace just the synthetic transfer message ID, never ordinary XPC
+    # contents or credentials. Distinguish enqueue, copyout and rights loss.
+    s = replace_once(s,
+        """  m->next = nullptr;
+  if (p.tail) p.tail->next = m;""",
+        """  if (m->id == 0x4650 && m->ndesc == 1 && m->descs[0].type == 0) {
+    const uint32_t fp = m->descs[0].port;
+    if (fp && fp < kMaxPorts && g->ports[fp].kobj == mig::Kobj::kFileport)
+      logf("fileport-probe enqueue sender=%d dest=%u receiver=%d fp=%u gen=%u refs=%d",
+           m->sender_pid, id, p.recv_task >= 0 ? g->tasks[p.recv_task].pid : -1,
+           fp, g->ports[fp].gen, g->ports[fp].srights);
+  }
+  m->next = nullptr;
+  if (p.tail) p.tail->next = m;""")
+    s = replace_once(s,
+        """        d.port = insert(id, d.right);
+      } else if (d.type == 2) {""",
+        """        d.port = insert(id, d.right);
+        if (m->id == 0x4650 && id && id < kMaxPorts &&
+            g->ports[id].kobj == mig::Kobj::kFileport)
+          logf("fileport-probe copyout receiver=%d fp=%u gen=%u refs=%d name=%#x",
+               g->tasks[g_task].pid, id, g->ports[id].gen, g->ports[id].srights, d.port);
+      } else if (d.type == 2) {""")
     anchor = "// WebKit passes semaphore send rights between WebContent and the GPU process."
     data["kernel/ipc.cpp"] = replace_once(s, anchor, IPC_IMPL + anchor)
     anchor = "mig::Kobj kobject_of(uint32_t name, uint64_t* data = nullptr);"
