@@ -131,6 +131,17 @@ static int verify_dispositions(makeport_fn makeport,makefd_fn makefd) {
     memset(&empty,0,sizeof empty);
     mach_msg_return_t queue_kr=mach_msg(&empty.h,MACH_RCV_MSG|MACH_RCV_TIMEOUT,0,sizeof empty,dest,0,MACH_PORT_NULL);
     kern_return_t send_drop=mach_port_deallocate(mach_task_self(),dest);
+    mach_port_status_t status;
+    memset(&status,0,sizeof status);
+    mach_msg_type_number_t count=MACH_PORT_RECEIVE_STATUS_COUNT;
+    kern_return_t status_kr=mach_port_get_attributes(mach_task_self(),dest,MACH_PORT_RECEIVE_STATUS,
+                                                   (mach_port_info_t)&status,&count);
+    printf("fileport-rejected-send-dest-status kr=%d count=%u srights=%d queued=%u\n",
+           status_kr,count,status.mps_srights,status.mps_msgcount);
+    if(status_kr!=KERN_SUCCESS || count!=MACH_PORT_RECEIVE_STATUS_COUNT ||
+       status.mps_srights || status.mps_msgcount)passed=0;
+    else if(send_drop==KERN_SUCCESS && queue_kr==MACH_RCV_TIMED_OUT)
+        puts("fileport-rejected-copy-send-no-leak=pass");
     kern_return_t recv_drop=mach_port_mod_refs(mach_task_self(),dest,MACH_PORT_RIGHT_RECEIVE,-1);
     kern_return_t fp_drop=mach_port_deallocate(mach_task_self(),fp);
     printf("fileport-invalid-cleanup queue=%#x send=%d recv=%d fp=%d payload-fd=%d\n",
