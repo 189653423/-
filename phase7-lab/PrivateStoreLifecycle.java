@@ -90,9 +90,13 @@ public final class PrivateStoreLifecycle {
         synchronized(PrivateStoreLifecycle.class) {
             privateDirectory(parent);
             Path lock=parent.resolve(LOCK);
-            try {
-                Files.createFile(lock,PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-------")));
-            } catch(FileAlreadyExistsException expected) { /* verify before use */ }
+            if(initialize) {
+                try {
+                    Files.createFile(lock,PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-------")));
+                } catch(FileAlreadyExistsException expected) { /* verify before use */ }
+            }
+            // Read/open must not create even a lock file, including after
+            // incomplete initialization or deletion of a lifecycle lock.
             privateFile(lock);
             try(FileChannel ch=FileChannel.open(lock,StandardOpenOption.WRITE,LinkOption.NOFOLLOW_LINKS);
                 FileLock held=ch.lock()) {
