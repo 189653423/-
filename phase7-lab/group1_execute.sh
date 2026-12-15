@@ -165,6 +165,10 @@ while [ "$SECONDS" -lt "$deadline" ]; do
     echo "group1-native-backspace-unverified"
     break
   fi
+  if [ -f "$panel/local-selection-timeout.json" ]; then
+    echo "group1-persistent-browse-selection"
+    break
+  fi
   if [ -f "$panel/local-loading-timeout.json" ]; then
     echo "group1-persistent-local-loading"
     break
