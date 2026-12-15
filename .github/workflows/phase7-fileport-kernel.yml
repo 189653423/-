@@ -1,4 +1,4 @@
-name: Phase 7 Group 2 native fileport owner and Files regression (offline, no APK)
+name: Phase 7 batched native acceptance and gated local APK
 on:
   push:
     branches: [stability-apple-services]
@@ -22,8 +22,9 @@ jobs:
         run: |
           cd phase7-lab
           bash -n group1_execute.sh
-          python3 -m py_compile group1_*.py check_group1.py test_group1*.py
-          python3 -m unittest -v test_group1.py test_group1_observations.py test_group1_contract.py test_service_keyboard.py test_service_manual.py test_service_retry.py test_panel_services.py test_local_services.py test_panel_capture.py test_settings.py test_offline_exec.py
+          bash -n store_cloud_execute.sh
+          python3 -m py_compile group1_*.py check_group1.py test_group1*.py stage_store_cloud.py check_store_cloud.py test_store_cloud.py
+          python3 -m unittest -v test_group1.py test_group1_observations.py test_group1_contract.py test_service_keyboard.py test_service_manual.py test_service_retry.py test_panel_services.py test_local_services.py test_panel_capture.py test_settings.py test_offline_exec.py test_store_cloud.py
       - name: Real Linux owner transport with explicit fixture authority
         run: |
           set -euxo pipefail
@@ -81,6 +82,7 @@ jobs:
           xcrun --sdk iphoneos clang -arch arm64e -miphoneos-version-min=16.0 -O1 -Wall -Wextra "$GITHUB_WORKSPACE/phase7-lab/fileport_kernel_probe.c" -o build/guest/fileport-capability-probe
           xcrun --sdk iphoneos clang -arch arm64e -miphoneos-version-min=16.0 -O1 -fobjc-arc -framework Foundation "$GITHUB_WORKSPACE/phase7-lab/account_startup.m" -o build/guest/account-startup
           xcrun --sdk iphoneos clang -arch arm64e -miphoneos-version-min=16.0 -O1 -Wall -Wextra "$GITHUB_WORKSPACE/phase7-lab/socket_identity_probe.c" -o build/guest/socket-identity-probe
+          xcrun --sdk iphoneos clang -arch arm64e -miphoneos-version-min=16.0 -O1 -fobjc-arc -Wall -Wextra -framework Foundation "$GITHUB_WORKSPACE/phase7-lab/store_cloud_startup.m" -o build/guest/store-cloud-startup
           scripts/build-dns.sh
           python3 "$GITHUB_WORKSPACE/phase7-lab/instrument_home.py" "$PWD"
           scripts/build-installer.sh
@@ -138,6 +140,7 @@ jobs:
           if command -v docker >/dev/null; then sudo docker image prune -af || true; fi
           df -h /
       - name: Prepare real firmware as upstream CI does
+        id: prepare_firmware
         run: |
           set -euxo pipefail
           cd "$RUNNER_TEMP/idroid-src"
@@ -169,10 +172,13 @@ jobs:
         run: |
           set -euxo pipefail
           log="$RUNNER_TEMP/fileport-capability.log"
-          for marker in fileport-final-right-reclaims=pass fileport-readonly-shared-offset-cloexec=pass fileport-copyout-failure-reclaims=pass fileport-invalid-dispositions-rejected=pass fileport-foreign-name-rejected=pass fileport-queued-right-payload=pass fileport-transferred-final-eof=pass fileport-queued-right-survives-exporter-exit=pass fileport-8192-native-lifecycles=pass fileport-capability-finished=1; do
+          for marker in fileport-final-right-reclaims=pass fileport-readonly-shared-offset-cloexec=pass fileport-copyout-failure-reclaims=pass fileport-invalid-dispositions-rejected=pass fileport-foreign-name-rejected=pass fileport-real-rendezvous-verified=pass fileport-queued-right-payload=pass fileport-transferred-final-eof=pass fileport-queued-right-survives-exporter-exit=pass fileport-8192-native-lifecycles=pass fileport-capability-finished=1; do
             grep -Fxq "$marker" "$log"
           done
           echo "Native fileport lifetime scope passed. Shared Mach arena is NOT a hostile-code boundary; credentials forbidden." >> "$GITHUB_STEP_SUMMARY"
+      - name: Execute native Store and Cloud startup in a second offline boot
+        if: always() && steps.prepare_firmware.conclusion == 'success'
+        run: bash "$GITHUB_WORKSPACE/phase7-lab/store_cloud_execute.sh"
       - name: Publish concise acceptance evidence even on failure
         if: always()
         run: |
@@ -191,6 +197,16 @@ jobs:
                   print("- "+("PASS" if v else "FAIL")+": "+k)
               if os.environ["SERVICE_TARGET"]=="provider":
                   print("Positive registered-provider domain access: NOT VERIFIED.")
+          q=Path(os.environ["RUNNER_TEMP"])/"store-cloud-results.json"
+          print("### Store / Cloud original-service startup (offline)")
+          if q.is_file():
+              d=json.loads(q.read_text())
+              print("**"+("Passed in stated scope" if d.get("passed") else "Not passed")+"**")
+              for label,v in d.get("jobs",{}).items():
+                  print("- "+label+": "+("PASS" if all(v.values()) else "FAIL"))
+          else:
+              print("Startup acceptance did not complete.")
+          print("No Apple sign-in, licensed purchases, cloud sync, or hostile-code isolation certified.")
           PY
       - uses: actions/upload-artifact@v4
         if: always()
@@ -213,4 +229,16 @@ jobs:
             ${{ runner.temp }}/home.log
             ${{ runner.temp }}/socket-activation.log
             ${{ runner.temp }}/fileport-capability.log
+            ${{ runner.temp }}/store-cloud-*.log
+            ${{ runner.temp }}/store-cloud-*.json
           if-no-files-found: warn
+
+  local-apk-candidate:
+    needs: [execute]
+    if: success() && github.ref == 'refs/heads/stability-apple-services'
+    uses: ./.github/workflows/apk.yml
+    with:
+      phase7_local_candidate: true
+      allow_fresh_signing: false
+    secrets:
+      ANDROID_KEYSTORE: ${{ secrets.ANDROID_KEYSTORE }}
