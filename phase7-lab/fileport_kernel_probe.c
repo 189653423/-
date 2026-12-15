@@ -24,7 +24,15 @@ static int exchange(int a,int b,char expected) {
 static int closed_peer(int fd) {
     struct pollfd p={fd,POLLIN,0};
     char byte=0;
-    return poll(&p,1,3000)==1 && read(fd,&byte,1)==0;
+    int ready=poll(&p,1,3000);
+    int poll_error=errno;
+    if(ready!=1) {
+        printf("fileport-eof-poll fd=%d ready=%d revents=%#x errno=%d\n",fd,ready,p.revents,poll_error);
+        return 0;
+    }
+    ssize_t n=read(fd,&byte,1);
+    if(n!=0)printf("fileport-eof-read fd=%d n=%ld revents=%#x errno=%d\n",fd,(long)n,p.revents,errno);
+    return n==0;
 }
 
 static int verify_file(makeport_fn makeport,makefd_fn makefd) {
@@ -84,6 +92,15 @@ static int verify_transfer(makeport_fn makeport,makefd_fn makefd) {
        mach_port_insert_right(mach_task_self(),rendezvous,rendezvous,MACH_MSG_TYPE_MAKE_SEND)!=KERN_SUCCESS)return 0;
     mach_port_t registered[3]={rendezvous,MACH_PORT_NULL,MACH_PORT_NULL};
     if(mach_ports_register(mach_task_self(),registered,3)!=KERN_SUCCESS)return 0;
+    mach_port_array_t own=NULL;
+    mach_msg_type_number_t own_count=0;
+    kern_return_t register_kr=mach_ports_lookup(mach_task_self(),&own,&own_count);
+    printf("fileport-register-check kr=%d count=%u expected=%#x actual=%#x\n",
+           register_kr,own_count,rendezvous,register_kr==KERN_SUCCESS && own_count?own[0]:0);
+    if(register_kr!=KERN_SUCCESS || own_count<1 || own[0]!=rendezvous)return 0;
+    // Lookup grants a real additional send right; release it before the fork.
+    for(mach_msg_type_number_t i=0;i<own_count;++i)
+        if(MACH_PORT_VALID(own[i]) && mach_port_deallocate(mach_task_self(),own[i])!=KERN_SUCCESS)return 0;
     pid_t pid=fork();
     if(pid<0)return 0;
     if(pid==0) {
@@ -108,7 +125,13 @@ static int verify_transfer(makeport_fn makeport,makefd_fn makefd) {
         msg.descriptor.name=name;
         msg.descriptor.disposition=MACH_MSG_TYPE_MOVE_SEND;
         msg.descriptor.type=MACH_MSG_PORT_DESCRIPTOR;
-        if(mach_msg(&msg.header,MACH_SEND_MSG|MACH_SEND_TIMEOUT,sizeof msg,0,MACH_PORT_NULL,3000,MACH_PORT_NULL)!=MACH_MSG_SUCCESS)_exit(23);
+        mach_msg_return_t send_kr=mach_msg(&msg.header,MACH_SEND_MSG|MACH_SEND_TIMEOUT,sizeof msg,0,MACH_PORT_NULL,3000,MACH_PORT_NULL);
+        printf("fileport-child-send kr=%#x dest=%#x exported=%#x size=%zu\n",send_kr,names[0],name,sizeof msg);
+        if(send_kr!=MACH_MSG_SUCCESS)_exit(23);
+        mach_port_urefs_t refs=0;
+        kern_return_t moved=mach_port_get_refs(mach_task_self(),name,MACH_PORT_RIGHT_SEND,&refs);
+        printf("fileport-child-moved-ref kr=%d refs=%u\n",moved,refs);
+        if(moved==KERN_SUCCESS && refs!=0)_exit(24);
         _exit(0);
     }
     close(p[0]);
@@ -118,19 +141,34 @@ static int verify_transfer(makeport_fn makeport,makefd_fn makefd) {
     }
     puts("fileport-foreign-name-rejected=pass");
     struct pollfd pending={p[1],POLLIN,0};
-    if(poll(&pending,1,0)!=0)return 0;
+    int before=poll(&pending,1,0);
+    printf("fileport-queued-socket-before-receive poll=%d revents=%#x errno=%d\n",before,pending.revents,errno);
+    if(before!=0)return 0;
     union { fileport_message msg; unsigned char bytes[256]; } in;
     memset(&in,0,sizeof in);
-    if(mach_msg(&in.msg.header,MACH_RCV_MSG|MACH_RCV_TIMEOUT,0,sizeof in,rendezvous,3000,MACH_PORT_NULL)!=MACH_MSG_SUCCESS ||
-       in.msg.header.msgh_id!=0x4650 || !(in.msg.header.msgh_bits&MACH_MSGH_BITS_COMPLEX) ||
+    mach_msg_return_t recv_kr=mach_msg(&in.msg.header,MACH_RCV_MSG|MACH_RCV_TIMEOUT,0,sizeof in,rendezvous,3000,MACH_PORT_NULL);
+    printf("fileport-parent-receive kr=%#x id=%#x bits=%#x size=%u count=%u type=%u name=%#x\n",
+           recv_kr,in.msg.header.msgh_id,in.msg.header.msgh_bits,in.msg.header.msgh_size,
+           in.msg.body.msgh_descriptor_count,(unsigned)in.msg.descriptor.type,in.msg.descriptor.name);
+    if(recv_kr!=MACH_MSG_SUCCESS || in.msg.header.msgh_id!=0x4650 ||
+       !(in.msg.header.msgh_bits&MACH_MSGH_BITS_COMPLEX) ||
        in.msg.body.msgh_descriptor_count!=1 || in.msg.descriptor.type!=MACH_MSG_PORT_DESCRIPTOR ||
        !MACH_PORT_VALID(in.msg.descriptor.name))return 0;
+    mach_port_urefs_t refs=0;
+    kern_return_t ref_kr=mach_port_get_refs(mach_task_self(),in.msg.descriptor.name,MACH_PORT_RIGHT_SEND,&refs);
+    printf("fileport-parent-received-ref kr=%d refs=%u\n",ref_kr,refs);
+    if(ref_kr!=KERN_SUCCESS || refs!=1)return 0;
     int fd=makefd(in.msg.descriptor.name);
+    printf("fileport-parent-makefd fd=%d errno=%d\n",fd,errno);
     if(fd<0 || !exchange(fd,p[1],'T'))return 0;
-    if(mach_port_deallocate(mach_task_self(),in.msg.descriptor.name)!=KERN_SUCCESS)return 0;
+    puts("fileport-queued-right-payload=pass");
+    kern_return_t drop_kr=mach_port_deallocate(mach_task_self(),in.msg.descriptor.name);
+    printf("fileport-parent-drop kr=%d\n",drop_kr);
+    if(drop_kr!=KERN_SUCCESS)return 0;
     close(fd);
     if(!closed_peer(p[1]))return 0;
     close(p[1]);
+    puts("fileport-transferred-final-eof=pass");
     if(mach_port_deallocate(mach_task_self(),parent_name)!=KERN_SUCCESS ||
        !closed_peer(foreign[1]))return 0;
     close(foreign[1]);
@@ -204,8 +242,17 @@ int main(void) {
     if(!closed_peer(a[1]))return 1;
     close(a[1]);
     puts("fileport-final-right-reclaims=pass");
-    if(!verify_file(makeport,makefd) || !verify_copyout(makeport) ||
-       !verify_transfer(makeport,makefd) || !verify_reuse(makeport))return 1;
+    if(!verify_file(makeport,makefd)) { puts("fileport-capability-failed=readonly"); return 1; }
+    if(!verify_copyout(makeport)) { puts("fileport-capability-failed=copyout"); return 1; }
+    // Independent capacity check must execute even when transfer fails. Never
+    // print the final acceptance marker unless both scenarios actually pass.
+    int transferred=verify_transfer(makeport,makefd);
+    if(!transferred)puts("fileport-transfer-failed=1");
+    int reused=verify_reuse(makeport);
+    if(!transferred || !reused) {
+        printf("fileport-capability-failed=transfer-%d-reuse-%d\n",transferred,reused);
+        return 1;
+    }
     puts("fileport-capability-finished=1");
     return 0;
 }
