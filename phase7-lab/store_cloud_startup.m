@@ -15,7 +15,7 @@ int main(void) {
     NSData *data=[NSData dataWithContentsOfFile:@"/usr/local/share/idroid-phase7/store-cloud.json"];
     if(!data)return 2;
     id obj=[NSJSONSerialization JSONObjectWithData:data options:0 error:NULL];
-    if(![obj isKindOfClass:NSDictionary.class] || [obj count]!=3)return 2;
+    if(![obj isKindOfClass:NSDictionary.class] || [obj count]!=6)return 2;
     mach_port_t boot=MACH_PORT_NULL;
     kern_return_t kr=task_get_special_port(mach_task_self(),TASK_BOOTSTRAP_PORT,&boot);
     if(kr!=KERN_SUCCESS || !MACH_PORT_VALID(boot))return 2;
@@ -32,8 +32,8 @@ int main(void) {
         if(valid){++good;mach_port_deallocate(mach_task_self(),port);}
     }
     mach_port_deallocate(mach_task_self(),boot);
-    printf("store-cloud-lookups=%u/3\n",good);
+    printf("store-cloud-lookups=%u/6\n",good);
     puts("store-cloud-finished=1");
-    return good==3?0:1;
+    return good==6?0:1;
  }
 }
