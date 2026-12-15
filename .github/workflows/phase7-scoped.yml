@@ -1,0 +1,12 @@
+name: Phase 7 focused native services
+on:
+  push:
+    branches: [stability-apple-services]
+    paths: ['.github/workflows/phase7-scoped.yml']
+permissions:
+  contents: read
+jobs:
+  focused:
+    uses: ./.github/workflows/phase7-fileport-kernel.yml
+    with:
+      scope: services
