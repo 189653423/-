@@ -116,6 +116,17 @@ while [ "$SECONDS" -lt "$deadline" ]; do
     else observed=1; break
     fi
   fi
+  # Group 2 runs share this observer, but the fileport probe can fail
+  # independently after Files has already met its strict UI gate.
+  # Preserve real live-PID evidence and stop wasting a full boot deadline.
+  # observed stays 0, and the original combined acceptance still fails.
+  if [ "${IDROID_NATIVE_FILEPORT_GROUP2:-0}" = 1 ] && [ "$post" -ge 35 ] &&
+     grep -q '^fileport-capability-failed=' "$root/private/var/tmp/phase7-fileport-capability.log" 2>/dev/null &&
+     grep -qx 'activation=pass' "$root/private/var/tmp/phase7-socket-activation.log" 2>/dev/null &&
+     grep -qx 'local-finished=1' "$root/private/var/tmp/phase7-local-$SERVICE_TARGET.log" 2>/dev/null; then
+    echo "group2-fileport-failed-after-independent-ui-observation"
+    break
+  fi
   if [ -f "$panel/delete-timeout.json" ]; then
     echo "group1-native-backspace-unverified"
     break
