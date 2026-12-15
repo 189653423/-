@@ -9,6 +9,12 @@
 #include <unistd.h>
 #include <string.h>
 #include <stdint.h>
+#ifdef IDROID_VNODE_REGRESSION
+#include <sys/event.h>
+#include <sys/stat.h>
+#include <fcntl.h>
+#include <errno.h>
+#endif
 
 static int fail(const char *step,NSError *error) {
     printf("local-failed=%s domain=%s code=%ld\n",step,error ? error.domain.UTF8String : "none",(long)(error ? error.code : 0));
@@ -20,6 +26,82 @@ static NSData *payload(unsigned generation) {
     for(NSUInteger i=0;i<data.length;i++) p[i]=(uint8_t)(generation*31+i*17+(i>>8));
     return data;
 }
+#ifdef IDROID_VNODE_REGRESSION
+static int vnode_change(int q,int fd,uint16_t flags,uint32_t notes,void* tag) {
+    struct kevent change;
+    EV_SET(&change,(uintptr_t)fd,EVFILT_VNODE,flags,notes,0,tag);
+    return kevent(q,&change,1,NULL,0,NULL);
+}
+static int vnode_wait(int q,int fd,uint32_t required,void* tag) {
+    uint32_t observed=0;
+    for(int attempt=0;attempt<5;++attempt) {
+        struct kevent ev;
+        struct timespec limit={2,0};
+        int count=kevent(q,NULL,0,&ev,1,&limit);
+        if(count<0&&errno==EINTR)continue;
+        if(count!=1)return 0;
+        if(ev.ident!=(uintptr_t)fd||ev.filter!=EVFILT_VNODE||ev.udata!=tag||(ev.flags&EV_ERROR))return 0;
+        observed|=ev.fflags;
+        if((observed&required)==required)return 1;
+    }
+    return 0;
+}
+static int vnode_probe(NSURL* dir) {
+    const char* stage="open";
+    int d=-1,f=-1,q=-1,q2=-1,qd=-1,rc=1;
+    static char file_tag,other_tag,dir_tag;
+    NSURL* file=[dir URLByAppendingPathComponent:@"vnode.bin"];
+    NSURL* moved=[dir URLByAppendingPathComponent:@"vnode-renamed.bin"];
+    const char* orig=file.fileSystemRepresentation;
+    const char* dest=moved.fileSystemRepresentation;
+    const uint32_t mask=NOTE_WRITE|NOTE_EXTEND|NOTE_ATTRIB|NOTE_LINK|NOTE_RENAME|NOTE_DELETE|NOTE_REVOKE;
+    d=open(dir.fileSystemRepresentation,O_RDONLY|O_DIRECTORY);
+    q=kqueue();q2=kqueue();qd=kqueue();
+    if(d<0||q<0||q2<0||qd<0)goto cleanup;
+    stage="directory-watch";
+    if(vnode_change(qd,d,EV_ADD|EV_CLEAR,NOTE_WRITE,&dir_tag))goto cleanup;
+    f=open(orig,O_CREAT|O_EXCL|O_RDWR,0600);
+    if(f<0||!vnode_wait(qd,d,NOTE_WRITE,&dir_tag))goto cleanup;
+    stage="duplicate-watch";
+    if(vnode_change(q,f,EV_ADD|EV_CLEAR,mask,&file_tag)||
+       vnode_change(q2,f,EV_ADD|EV_CLEAR,mask,&other_tag))goto cleanup;
+    stage="write-extend";
+    if(write(f,"abc",3)!=3||!vnode_wait(q,f,NOTE_WRITE|NOTE_EXTEND,&file_tag)||
+       !vnode_wait(q2,f,NOTE_WRITE|NOTE_EXTEND,&other_tag))goto cleanup;
+    stage="remove-first-subscription";
+    if(vnode_change(q2,f,EV_DELETE,0,&other_tag))goto cleanup;
+    stage="disable-enable";
+    if(vnode_change(q,f,EV_DISABLE,0,&file_tag)||fchmod(f,0640))goto cleanup;
+    {
+        struct timespec quiet={0,100000000};
+        struct kevent ev;
+        if(kevent(q,NULL,0,&ev,1,&quiet)!=0)goto cleanup;
+    }
+    if(vnode_change(q,f,EV_ENABLE,0,&file_tag)||!vnode_wait(q,f,NOTE_ATTRIB,&file_tag))goto cleanup;
+    stage="rename";
+    if(rename(orig,dest)||!vnode_wait(q,f,NOTE_RENAME,&file_tag))goto cleanup;
+    stage="delete";
+    if(unlink(dest)||!vnode_wait(q,f,NOTE_DELETE,&file_tag))goto cleanup;
+    stage="closed-fd";
+    close(f);f=-1;
+    {
+        struct timespec quiet={0,100000000};
+        struct kevent ev;
+        if(kevent(q,NULL,0,&ev,1,&quiet)!=0||kevent(q2,NULL,0,&ev,1,&quiet)!=0)goto cleanup;
+    }
+    rc=0;
+cleanup:
+    if(f>=0)close(f);
+    if(d>=0)close(d);
+    if(q>=0)close(q);
+    if(q2>=0)close(q2);
+    if(qd>=0)close(qd);
+    unlink(orig);unlink(dest);
+    if(rc)printf("vnode-native-failed=%s errno=%d\n",stage,errno);
+    else puts("vnode-native-kevent=pass");
+    return rc;
+}
+#endif
 static int files(void) {
     NSFileManager *fm=NSFileManager.defaultManager;
     NSError *error=nil;
@@ -74,6 +156,9 @@ static int files(void) {
         puts("foundation-coordinated-roundtrips=8");
         if(![fm removeItemAtURL:renamed error:&error] || [fm fileExistsAtPath:renamed.path])return fail("delete",error);
         puts("foundation-delete=pass");
+#ifdef IDROID_VNODE_REGRESSION
+        if(vnode_probe(dir))return fail("vnode-kevent",nil);
+#endif
     } @finally {
         NSError *cleanupError=nil;
         if(![fm removeItemAtURL:dir error:&cleanupError])result=fail("cleanup",cleanupError);
