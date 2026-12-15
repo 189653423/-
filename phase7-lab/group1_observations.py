@@ -88,9 +88,9 @@ def browse_location(frame):
 # Only the three row patches differ from BROWSE. The header, Locations
 # and Recently Deleted remain identical: no directory transition yet.
 BROWSE_SELECTED=BROWSE[:2]+(
-    (.122,.328,.004,.004,"nb/gnb/gAIj/AIj/nb/gnb/gnb/gnb/gnb/gnb/gnb/gnb/gnb/gnb/gnb/gnb/gnb/gnb/gnb/gnb/gnb/gnb/gnb/gnb/gnb/gnb/gnb/gnb/gnb/gnb/gnb/gCYz9AIj/AIj/AIj/nb/g"),
-    (.3,.328,.012,.004,"0dHW0dHW0dHW0dHW0dHW0dHWAAAA0dHWAAAA0dHW0dHW0dHW0dHWAAAA0dHWAAAA0dHW0dHW0dHWAAAAAAAA0dHW0dHW0dHWAAAAAAAA0dHW0dHW0dHW0dHW0dHW0dHWAAAA0dHW0dHW"),
-    (.45,.328,.01,.004,"0dHW0dHW0dHW0dHW0dHW0dHW0dHW0dHW0dHW0dHW0dHW0dHWAAAAAAAA0dHWAAAA0dHW0dHWAAAA0dHWAAAAAAAAdHR20dHWAAAA0dHW0dHWcXF00dHW0dHW0dHW0dHW0dHW0dHW0dHW"),
+    (0.122,0.328,0.004,0.004,"nb/gnb/gAIj/AIj/nb/gnb/gnb/gnb/gnb/gnb/gnb/gnb/gnb/gnb/gnb/gnb/gnb/gnb/gnb/gnb/gnb/gnb/gnb/gnb/gnb/gnb/gnb/gnb/gnb/gnb/gnb/gCYz9AIj/AIj/AIj/nb/g"),
+    (0.3,0.328,0.012,0.004,"0dHW0dHW0dHW0dHW0dHW0dHWAAAA0dHWAAAA0dHW0dHW0dHW0dHW0dHWAAAA0dHWAAAA0dHW0dHW0dHWAAAAAAAA0dHW0dHW0dHWAAAAAAAA0dHW0dHW0dHW0dHW0dHW0dHWAAAA0dHW0dHW"),
+    (0.45,0.328,0.01,0.004,"0dHW0dHW0dHW0dHW0dHW0dHW0dHW0dHW0dHW0dHW0dHW0dHWAAAAAAAA0dHWAAAA0dHW0dHWAAAA0dHWAAAAAAAAdHR20dHWAAAA0dHW0dHWcXF00dHW0dHW0dHW0dHW0dHW0dHW0dHW0dHW"),
 )+BROWSE[-1:]
 
 def browse_selected(frame):
