@@ -40,6 +40,58 @@ class ObservationsTests(unittest.TestCase):
         self.assertFalse(s.update(38,None,False,3))
         self.assertFalse(s.update(39,124,True,3))
         self.assertTrue(s.update(42,124,True,3))
+class LaunchPrerequisiteTests(unittest.TestCase):
+    def test_native_launch_waits_for_exact_prerequisites(self):
+        import group1_panel as panel
+        import tempfile
+        from pathlib import Path
+        from unittest.mock import patch,Mock
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d);logdir=root/"private/var/tmp";logdir.mkdir(parents=True)
+            marker=root/"private/var/idroid/home-ready";marker.parent.mkdir();marker.touch()
+            required={"phase7-account-startup.log":"startup-probe-finished",
+                      "phase7-socket-activation.log":"activation=pass",
+                      "phase7-local-files.log":"local-finished=1",
+                      "phase7-fileport-capability.log":"fileport-capability-finished=1"}
+            for name,value in required.items():
+                self.assertFalse(panel.local_launch_ready(root,"files"))
+                (logdir/name).write_text(value+"\n")
+            self.assertTrue(panel.local_launch_ready(root,"files"))
+            (logdir/"phase7-fileport-capability.log").write_text("fileport-capability-failed=synthetic\n")
+            self.assertTrue(panel.local_launch_ready(root,"files"))
+            (logdir/"phase7-fileport-capability.log").write_text("not-fileport-capability-finished=1\n")
+            self.assertFalse(panel.local_launch_ready(root,"files"))
+            (logdir/"phase7-fileport-capability.log").write_text("fileport-capability-finished=1\n")
+            control=Mock();control.send.return_value=True
+            j=panel.Journey(root,root,"files",control)
+            j.since=0
+            with patch.object(panel,"fresh_live",return_value={"pid":0}) as live, patch.object(panel,"stable_pid",return_value=None), patch.object(panel,"home_scores",return_value=[0]*3), patch.object(panel,"matches_home",return_value=True), patch.object(panel,"save"), patch.object(panel.time,"monotonic") as clock:
+                for t in (100,110,129):
+                    clock.return_value=t;j.update(Mock(),fixture(()))
+                control.send.assert_not_called()
+                live.return_value={"pid":55}
+                clock.return_value=130;j.update(Mock(),fixture(()))
+                control.send.assert_not_called()
+                live.return_value={"pid":0}
+                clock.return_value=159;j.update(Mock(),fixture(()))
+                control.send.assert_not_called()
+                clock.return_value=160;j.update(Mock(),fixture(()))
+                control.send.assert_called_once()
+                self.assertEqual(j.phase,"app-root")
+
+    def test_watchdog_matches_exact_target_and_both_phases(self):
+        from group1_contract import target_watchdogs
+        prefix="terminate_with_payload: process-launch watchdog transgression: app<"
+        files=prefix+"com.apple.DocumentsApp(FIXTURE)>:123"
+        scene=files.replace("process-launch","scene-create")
+        other=prefix+"com.apple.Preferences(FIXTURE)>:124"
+        unrelated=prefix+"com.apple.DocumentsAppExtension(FIXTURE)>:125"
+        boot="\n".join((files,scene,other,unrelated))
+        self.assertEqual(target_watchdogs(boot,"files"),[files,scene])
+        self.assertEqual(target_watchdogs(boot,"account-keyboard"),[other])
+        self.assertEqual(target_watchdogs(boot,"contacts"),[])
+        self.assertEqual(target_watchdogs(boot,"provider"),[])
+
 class JourneyReplayTests(unittest.TestCase):
     def test_late_browse_drives_one_guarded_tap(self):
         import group1_panel as panel
