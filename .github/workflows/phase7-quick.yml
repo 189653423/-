@@ -1,0 +1,59 @@
+name: Phase 7 quick host checks
+on:
+  push:
+    branches: [stability-apple-services]
+    paths: ['.github/workflows/phase7-quick.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  preflight:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - name: Short host-only syntax, local-directory label and individual deletion regressions
+        run: |
+          cd phase7-lab
+          bash -n group1_execute.sh
+          bash -n store_cloud_execute.sh
+          python3 -m py_compile stage_headless_fileport.py group1_*.py check_group1.py test_group1*.py stage_store_cloud.py check_store_cloud.py test_store_cloud.py fileport_kernel_patch.py
+          python3 -m unittest -v test_group1.py test_group1_observations.py test_group1_contract.py test_service_keyboard.py test_service_manual.py test_service_retry.py test_panel_services.py test_local_services.py test_panel_capture.py test_settings.py test_offline_exec.py test_store_cloud.py test_headless_fileport.py
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Credential storage regressions before expensive guest builds
+        run: |
+          set -euxo pipefail
+          cd phase7-lab
+          mkdir -p "$RUNNER_TEMP/storage-classes"
+          javac --release 8 -Xlint:all,-options -Werror -d "$RUNNER_TEMP/storage-classes" KeyEnvelope.java SecureRecordStore.java SecureRecordStoreTest.java SecureRecordProcessTest.java PrivateStoreLifecycle.java PrivateStoreLifecycleTest.java PrivateStoreRootPolicy.java PrivateStoreRootPolicyTest.java
+          for test in SecureRecordStoreTest SecureRecordProcessTest PrivateStoreLifecycleTest PrivateStoreRootPolicyTest; do
+            java -cp "$RUNNER_TEMP/storage-classes" "dev.idroid.phase7.$test"
+          done
+      - name: HID ring concurrency and bounds regression
+        run: |
+          set -euxo pipefail
+          c++ -std=c++20 -O2 -Wall -Wextra -Werror -pthread -fsanitize=undefined -fno-sanitize-recover=all phase7-lab/test_hid_queue.cpp -o "$RUNNER_TEMP/test-hid-queue"
+          "$RUNNER_TEMP/test-hid-queue"
+      - name: Shared vnode queue regression before guest build
+        run: |
+          set -euxo pipefail
+          c++ -std=c++17 -Wall -Wextra -Wpedantic -Werror -O2 -fsanitize=undefined -fno-sanitize-recover=all phase7-lab/test_vnode_shared.cpp -o "$RUNNER_TEMP/test-vnode-shared"
+          timeout 20 "$RUNNER_TEMP/test-vnode-shared"
+      - name: Real Linux owner transport with explicit fixture authority
+        run: |
+          set -euxo pipefail
+          c++ -std=c++17 -Wall -Wextra -Wpedantic -Werror -O2 -pthread -fsanitize=undefined -fno-sanitize-recover=all -I phase7-lab/fileport_test_authority phase7-lab/test_fileport_kernel_owner.cpp -o "$RUNNER_TEMP/test-kernel-owner"
+          timeout --signal=TERM --kill-after=5s 45s "$RUNNER_TEMP/test-kernel-owner"
+      - name: Verify the exact patch series on pinned upstream before building
+        run: |
+          bash staging/materialize.sh "$RUNNER_TEMP/idroid-preflight"
+          cd "$RUNNER_TEMP/idroid-preflight"
+          python3 "$GITHUB_WORKSPACE/phase7-lab/socket_identity_patch.py" "$PWD"
+          python3 "$GITHUB_WORKSPACE/phase7-lab/fileport_kernel_patch.py" "$PWD"
+          python3 "$GITHUB_WORKSPACE/phase7-lab/group1_ipc_log_patch.py" "$PWD"
+          python3 "$GITHUB_WORKSPACE/phase7-lab/group1_surface_log_patch.py" "$PWD"
+          python3 "$GITHUB_WORKSPACE/phase7-lab/group1_hid_patch.py" "$PWD"
+          python3 "$GITHUB_WORKSPACE/phase7-lab/group1_vnode_patch.py" "$PWD"
