@@ -1,0 +1,23 @@
+name: Phase 7 vnode host regression
+on:
+  push:
+    branches: [stability-apple-services]
+    paths: ['phase7-lab/vnode_watch.h', 'phase7-lab/test_vnode_watch.cpp', '.github/workflows/phase7-vnode.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  host:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Real Linux filesystem change observations
+        run: |
+          set -euxo pipefail
+          c++ -std=c++17 -Wall -Wextra -Wpedantic -Werror -O2 -fsanitize=undefined -fno-sanitize-recover=all phase7-lab/test_vnode_watch.cpp -o "$RUNNER_TEMP/test-vnode"
+          timeout 20 "$RUNNER_TEMP/test-vnode"
