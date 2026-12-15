@@ -177,6 +177,16 @@ while [ "$SECONDS" -lt "$deadline" ]; do
     echo "group1-local-destination-unverified"
     break
   fi
+  # In the focused diagnostic, a terminal local prerequisite failure makes
+  # the GUI launch impossible. Preserve failed acceptance instead of waiting
+  # through the remaining boot budget. Full mode retains the original policy.
+  if [ "${PHASE7_SCOPE:-full}" = files ] && [[ "$SERVICE_TARGET" == files || "$SERVICE_TARGET" == contacts ]]; then
+    if grep -q '^local-failed=' "$root/private/var/tmp/phase7-local-$SERVICE_TARGET.log" 2>/dev/null ||
+       grep -qx 'activation=fail' "$root/private/var/tmp/phase7-socket-activation.log" 2>/dev/null; then
+      echo "group1-focused-terminal-prerequisite-failure"
+      break
+    fi
+  fi
   # An explicit terminal native error cannot become a success by waiting
   # another 15 minutes. Keep the actual diagnostics and fail this target.
   if [ "$SERVICE_TARGET" != account-keyboard ] && grep -q '^group1-failed=' "$native" 2>/dev/null; then
