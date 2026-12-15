@@ -6,6 +6,8 @@ import android.content.Context;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Process;
+import android.system.ErrnoException;
+import android.system.OsConstants;
 import android.security.keystore.KeyInfo;
 import android.security.keystore.KeyProperties;
 import java.io.IOException;
@@ -66,6 +68,7 @@ public final class AndroidHardwareProbe extends Instrumentation {
             AndroidPrivateStore.openExisting(app);
             throw new GeneralSecurityException("empty store accepted");
         } catch(IOException expected) { /* no implicit initialization */ }
+          catch(ErrnoException expected) { if(expected.errno!=OsConstants.ENOENT)throw expected; }
         require(!keys().containsAlias(ALIAS),"open created a key");
         SecureRecordStore store=AndroidPrivateStore.initialize(app);
         store.put("synthetic",FIXTURE);
