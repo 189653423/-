@@ -40,6 +40,13 @@ class ObservationsTests(unittest.TestCase):
         self.assertFalse(s.update(38,None,False,3))
         self.assertFalse(s.update(39,124,True,3))
         self.assertTrue(s.update(42,124,True,3))
+    def test_selected_browse_is_not_destination(self):
+        from group1_observations import BROWSE_SELECTED,browse_selected
+        self.assertTrue(browse_selected(fixture(BROWSE_SELECTED)))
+        self.assertFalse(browse_selected(fixture(BROWSE)))
+        self.assertIsNone(browse_location(fixture(BROWSE_SELECTED)))
+        self.assertFalse(browse_selected(fixture(LOADING)))
+
 class LaunchPrerequisiteTests(unittest.TestCase):
     def test_native_launch_waits_for_exact_prerequisites(self):
         import group1_panel as panel
@@ -119,6 +126,24 @@ class JourneyReplayTests(unittest.TestCase):
             # No positive acceptance on a blank/unknown destination.
             clock.return_value=110;j.update(sock,old)
             verify.assert_not_called();self.assertFalse(j.done)
+    def test_selected_browse_never_consumes_destination_recognition(self):
+        import group1_panel as panel
+        from group1_observations import BROWSE_SELECTED
+        from pathlib import Path
+        from unittest.mock import patch,Mock
+        j=panel.Journey(Path("/unused"),Path("/unused"),"files")
+        j.phase="local-location";j.since=0;j.pid=123
+        frame=fixture(BROWSE_SELECTED);sock=Mock()
+        with patch.object(panel,"fresh_live",return_value={"pid":123}), patch.object(panel,"stable_pid",return_value=123), patch.object(panel,"home_scores",return_value=[100]*3), patch.object(panel,"matches_home",return_value=False), patch.object(panel,"save") as save, patch.object(panel,"verify_destination_once") as verify, patch.object(panel.time,"monotonic") as clock:
+            for t in (10,45,129):
+                clock.return_value=t;j.update(sock,frame)
+            verify.assert_not_called();save.assert_not_called()
+            self.assertFalse(j.ocr_used);self.assertFalse(j.done)
+            clock.return_value=130;j.update(sock,frame)
+            self.assertEqual(j.phase,"local-selection-timeout")
+            self.assertEqual(save.call_args.args[1],"local-selection-timeout")
+            verify.assert_not_called()
+
     def test_loading_never_consumes_destination_recognition(self):
         import group1_panel as panel
         from pathlib import Path
