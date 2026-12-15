@@ -215,8 +215,9 @@ jobs:
     if: ${{ false }} # Never publish a Stability build as an official upstream release.
     needs: build
     runs-on: ubuntu-latest
+    # Disabled release job must not request elevated permissions in a called workflow.
     permissions:
-      contents: write
+      contents: read
     steps:
       - uses: actions/download-artifact@v8
         with:
