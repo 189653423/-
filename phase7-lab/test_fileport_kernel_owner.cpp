@@ -52,6 +52,20 @@ int main() {
   pid_t foreign=fork(); assert(foreign>=0);
   if(!foreign) { int fd=duplicate(name); if(fd>=0)close(fd); _exit(fd<0?0:1); }
   assert(waitpid(foreign,&status,0)==foreign && WIFEXITED(status) && WEXITSTATUS(status)==0);
+  // A non-guest peer that sends nothing must be closed before the 2s read
+  // deadline; the owner must not wait for unauthenticated wire data.
+  foreign=fork(); assert(foreign>=0);
+  if(!foreign) {
+    int conn=socket(AF_UNIX,SOCK_SEQPACKET|SOCK_CLOEXEC,0);
+    if(conn<0 || connect(conn,reinterpret_cast<sockaddr*>(&address),address_len)) _exit(2);
+    pollfd poller{conn,POLLIN,0};
+    char byte=0;
+    int result=poll(&poller,1,1500);
+    bool rejected=result==1 && read(conn,&byte,1)==0;
+    close(conn); _exit(rejected?0:3);
+  }
+  assert(waitpid(foreign,&status,0)==foreign && WIFEXITED(status) && WEXITSTATUS(status)==0);
+  puts("PASS silent non-guest rejected before read timeout (fixture authority)");
   int copy=duplicate(name); assert(copy>=0 && (fcntl(copy,F_GETFD)&FD_CLOEXEC));
   std::vector<std::thread> threads;
   for(int i=0;i<8;++i)threads.emplace_back([&]{for(int j=0;j<128;++j){int fd=duplicate(name);assert(fd>=0);close(fd);}});
