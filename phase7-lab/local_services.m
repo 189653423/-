@@ -217,15 +217,22 @@ static int provider(void) {
 int main(int argc,char **argv) {
     @autoreleasepool {
         setvbuf(stdout,NULL,_IONBF,0);
-        if(argc!=2)return 2;
+        // Headless mode is a separate synthetic filesystem regression, never
+        // evidence of original Home or Files UI readiness.
+        const int headless=argc==3 && !strcmp(argv[1],"files") && !strcmp(argv[2],"--headless-files");
+        if(argc!=2 && !headless)return 2;
         NSString *mode=[NSString stringWithUTF8String:argv[1]];
-        // Start after the original system reports readiness; do not make a fake event.
-        for(unsigned i=0;i<120;i++) {
-            if([NSFileManager.defaultManager fileExistsAtPath:@"/private/var/idroid/home-ready"])break;
-            if(i==119)return fail("home-timeout",nil);
-            sleep(3);
+        if(headless) {
+            puts("diagnostic-headless-files=1");
+        } else {
+            // Preserve the full UI boot prerequisite exactly.
+            for(unsigned i=0;i<120;i++) {
+                if([NSFileManager.defaultManager fileExistsAtPath:@"/private/var/idroid/home-ready"])break;
+                if(i==119)return fail("home-timeout",nil);
+                sleep(3);
+            }
+            sleep(5);
         }
-        sleep(5);
         printf("local-mode=%s\n",mode.UTF8String);
         int rc=2;
         if([mode isEqualToString:@"files"])rc=files();
