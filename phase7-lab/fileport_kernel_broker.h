@@ -168,11 +168,15 @@ inline bool exchange(uint32_t op,uint32_t name,int fd,Received& out) {
   if(conn<0) return false;
   timeouts(conn);
   ucred who{};
-  bool ok=!connect(conn,reinterpret_cast<sockaddr*>(&address),address_len) &&
-      peer(conn,who) && who.pid==broker_pid &&
-      send_packet(conn,{name,op,0},fd) && receive_packet(conn,out);
+  bool ok=false;
+  if(!connect(conn,reinterpret_cast<sockaddr*>(&address),address_len)) {
+    if(!peer(conn,who) || who.pid!=broker_pid) errno=EACCES;
+    else ok=send_packet(conn,{name,op,0},fd) && receive_packet(conn,out);
+  }
+  int saved=errno;
   close(conn);
-  if(!ok || out.packet.op!=op || out.packet.error>4095 ||
+  if(!ok) { errno=saved?saved:EPROTO; return false; }
+  if(out.packet.op!=op || out.packet.error>4095 ||
      (op==Create ? (out.packet.error ? out.packet.token!=0 :
          !out.packet.token || out.packet.token>UINT32_MAX) : out.packet.token!=name) ||
      out.count!=(op==Duplicate && !out.packet.error ? 1u : 0u)) {
