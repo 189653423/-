@@ -31,7 +31,7 @@ jobs:
           bash -n group1_execute.sh
           bash -n store_cloud_execute.sh
           python3 -m py_compile stage_headless_fileport.py group1_*.py check_group1.py test_group1*.py stage_store_cloud.py check_store_cloud.py test_store_cloud.py fileport_kernel_patch.py
-          python3 -m unittest -v test_group1.py test_group1_observations.py test_group1_contract.py test_service_keyboard.py test_service_manual.py test_service_retry.py test_panel_services.py test_local_services.py test_panel_capture.py test_settings.py test_offline_exec.py test_store_cloud.py
+          python3 -m unittest -v test_group1.py test_group1_observations.py test_group1_contract.py test_service_keyboard.py test_service_manual.py test_service_retry.py test_panel_services.py test_local_services.py test_panel_capture.py test_settings.py test_offline_exec.py test_store_cloud.py test_headless_fileport.py
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
