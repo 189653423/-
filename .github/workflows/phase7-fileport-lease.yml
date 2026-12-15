@@ -2,7 +2,7 @@ name: Phase 7 Group 2 host fileport lease lifetime (no firmware or APK)
 on:
   push:
     branches: [stability-apple-services]
-    paths: ['phase7-lab/fileport_lease.h', 'phase7-lab/test_fileport_lease.cpp', '.github/workflows/phase7-fileport-lease.yml']
+    paths: ['phase7-lab/fileport_lease.h', 'phase7-lab/test_fileport_lease.cpp', 'phase7-lab/fileport_broker.h', 'phase7-lab/test_fileport_broker.cpp', '.github/workflows/phase7-fileport-lease.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -22,5 +22,11 @@ jobs:
           c++ -std=c++17 -Wall -Wextra -Wpedantic -Werror -O2 -pthread -fsanitize=undefined -fno-sanitize-recover=all phase7-lab/test_fileport_lease.cpp -o "$RUNNER_TEMP/test-fileport-lease"
       - name: Real Linux descriptor reclamation and transfer
         run: timeout --signal=TERM --kill-after=5s 45s "$RUNNER_TEMP/test-fileport-lease"
+      - name: Compile strict native process broker tests
+        run: |
+          set -euxo pipefail
+          c++ -std=c++17 -Wall -Wextra -Wpedantic -Werror -O2 -pthread -fsanitize=undefined -fno-sanitize-recover=all phase7-lab/test_fileport_broker.cpp -o "$RUNNER_TEMP/test-fileport-broker"
+      - name: Real private broker SCM_RIGHTS exchange and teardown
+        run: timeout --signal=TERM --kill-after=5s 45s "$RUNNER_TEMP/test-fileport-broker"
       - name: Scope
-        run: echo "Host-only ownership primitive; guest Mach authorization, broker deployment, host fd table separation and real credential protection NOT verified." 
+        run: echo "Host-only ownership primitive and private process transport; live guest Mach authorization, protected controller deployment and real credential protection NOT verified." 
