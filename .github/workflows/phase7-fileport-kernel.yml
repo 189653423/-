@@ -233,6 +233,7 @@ jobs:
             ${{ runner.temp }}/store-cloud-*.json
           if-no-files-found: warn
 
+  # The called workflow is read-only and packages only after native acceptance.
   local-apk-candidate:
     needs: [execute]
     if: success() && github.ref == 'refs/heads/stability-apple-services'
