@@ -22,10 +22,10 @@ using namespace security::broker_wire;
 inline sockaddr_un address{};
 inline socklen_t address_len = 0;
 inline pid_t broker_pid = -1;
-inline void timeouts(int fd) {
+inline bool timeouts(int fd) {
   timeval tv{2,0};
-  setsockopt(fd,SOL_SOCKET,SO_RCVTIMEO,&tv,sizeof tv);
-  setsockopt(fd,SOL_SOCKET,SO_SNDTIMEO,&tv,sizeof tv);
+  return setsockopt(fd,SOL_SOCKET,SO_RCVTIMEO,&tv,sizeof tv)==0 &&
+      setsockopt(fd,SOL_SOCKET,SO_SNDTIMEO,&tv,sizeof tv)==0;
 }
 inline bool peer(int fd,ucred& who) {
   socklen_t n=sizeof who;
@@ -65,14 +65,20 @@ class Owner {
     }
   }
   void request(int conn) {
-    timeouts(conn);
+    if(!timeouts(conn)) return;
     ucred who{};
     if(!peer(conn,who)) return;
-    Received in;
-    if(!receive_packet(conn,in)) return;
     int32_t pid=0;
     int task=-1;
+    // Do not wait for a packet from a same-UID host process which is not a
+    // registered live guest. Recheck task identity after the bounded read.
     if(!proc::fileport_peer(who.pid,&pid,&task)) return;
+    Received in;
+    if(!receive_packet(conn,in)) return;
+    int32_t checked_pid=0;
+    int checked_task=-1;
+    if(!proc::fileport_peer(who.pid,&checked_pid,&checked_task) ||
+       checked_pid!=pid || checked_task!=task) return;
     auto p=in.packet;
     Packet out{p.token,p.op,0};
     if(p.error) return;
@@ -166,7 +172,7 @@ inline bool exchange(uint32_t op,uint32_t name,int fd,Received& out) {
   if(broker_pid<=0) { errno=ENOTCONN; return false; }
   int conn=socket(AF_UNIX,SOCK_SEQPACKET|SOCK_CLOEXEC,0);
   if(conn<0) return false;
-  timeouts(conn);
+  if(!timeouts(conn)) { int saved=errno; close(conn); errno=saved; return false; }
   ucred who{};
   bool ok=false;
   if(!connect(conn,reinterpret_cast<sockaddr*>(&address),address_len)) {
