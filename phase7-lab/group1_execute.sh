@@ -16,7 +16,9 @@ for probe in account-startup group1-native local-services socket-identity-probe 
 done
 rm -f "$root/private/var/idroid/home-ready" "$root/private/var/idroid/home-ready.part" "$root/private/var/tmp/phase7-home.log" "$root/private/var/tmp/phase7-account-startup.log" "$root/private/var/tmp/phase7-socket-activation.log" "$root/private/var/tmp/phase7-activation.sock" "$root/private/var/tmp/phase7-fileport-capability.log" "$root/private/var/tmp/phase7-group1-native.log"
 for mode in files contacts; do rm -f "$root/private/var/tmp/phase7-local-$mode.log"; done
-python3 "$lab/group1_stage.py" "$root" "$SERVICE_TARGET" --disposable-offline > "$RUNNER_TEMP/group1-manifest.json"
+stage_flags=(--disposable-offline)
+if [ "${IDROID_NATIVE_FILEPORT_GROUP2:-0}" = 1 ]; then stage_flags+=(--fileport-owner); fi
+python3 "$lab/group1_stage.py" "$root" "$SERVICE_TARGET" "${stage_flags[@]}" > "$RUNNER_TEMP/group1-manifest.json"
 cat "$RUNNER_TEMP/group1-manifest.json"
 cp "$root/usr/local/share/idroid-phase7/account-startup.json" "$RUNNER_TEMP/account-manifest.json"
 python3 "$lab/service_inventory.py" "$root" account > "$RUNNER_TEMP/service-inventory.json"
