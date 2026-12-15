@@ -9,6 +9,8 @@ import java.nio.file.*;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.nio.file.attribute.UserPrincipal;
 import java.security.GeneralSecurityException;
+import java.security.SecureRandom;
+import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 
 /**
@@ -22,7 +24,34 @@ public final class PrivateStoreLifecycle {
         KeyEnvelope openExisting() throws Exception;
     }
     private static final String DIR="idroid-secure-v1", LOCK="idroid-secure-v1.lock";
-    private static final byte[] READY={'I','D','S',1};
+    // The marker is authenticated by the hardware-backed wrapping key. A
+    // different valid AES key must not open even an otherwise empty store.
+    // Old lab-only v1 plaintext markers fail closed; no automatic migration.
+    private static final byte[] READY={'I','D','S',2};
+    private static final byte[] MARKER_CONTEXT="idroid-local-store-marker-v2".getBytes(StandardCharsets.US_ASCII);
+    private static final int ID_BYTES=16, MARKER_SIZE=4+12+4+ID_BYTES+16;
+
+    private static String profile(byte[] identity) throws GeneralSecurityException {
+        if(identity.length!=READY.length+ID_BYTES ||
+            !Arrays.equals(READY,Arrays.copyOf(identity,READY.length)))
+            throw new GeneralSecurityException("invalid authenticated store identity");
+        StringBuilder s=new StringBuilder("store-");
+        for(int i=READY.length;i<identity.length;i++) {
+            int b=identity[i]&255;
+            s.append(Character.forDigit(b>>>4,16)).append(Character.forDigit(b&15,16));
+        }
+        return s.toString();
+    }
+
+    private static byte[] readMarker(Path marker) throws IOException {
+        try(FileChannel fd=FileChannel.open(marker,StandardOpenOption.READ,LinkOption.NOFOLLOW_LINKS)) {
+            if(fd.size()!=MARKER_SIZE)throw new IOException("incomplete or incompatible store initialization");
+            ByteBuffer b=ByteBuffer.allocate(MARKER_SIZE);
+            while(b.hasRemaining())if(fd.read(b)<0)throw new IOException("truncated store marker");
+            if(fd.read(ByteBuffer.allocate(1))!=-1)throw new IOException("store marker changed");
+            return b.array();
+        }
+    }
     private final Path parent;
     private final UserPrincipal owner;
     private final Keys keys;
@@ -79,10 +108,16 @@ public final class PrivateStoreLifecycle {
                     syncDirectory(parent);
                     privateDirectory(dir);
                     KeyEnvelope envelope=keys.createNew();
-                    SecureRecordStore store=new SecureRecordStore(dir,envelope,"local-v1");
+                    byte[] identity=new byte[READY.length+ID_BYTES];
+                    new SecureRandom().nextBytes(identity);
+                    System.arraycopy(READY,0,identity,0,READY.length);
+                    String profile=profile(identity);
+                    byte[] marker=envelope.seal(identity,MARKER_CONTEXT);
+                    if(marker.length!=MARKER_SIZE)throw new GeneralSecurityException("unexpected marker size");
+                    SecureRecordStore store=new SecureRecordStore(dir,envelope,profile);
                     Files.createFile(ready,PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-------")));
                     try(FileChannel fd=FileChannel.open(ready,StandardOpenOption.WRITE,LinkOption.NOFOLLOW_LINKS)) {
-                        ByteBuffer b=ByteBuffer.wrap(READY);
+                        ByteBuffer b=ByteBuffer.wrap(marker);
                         while(b.hasRemaining())fd.write(b);
                         fd.force(true);
                     }
@@ -91,10 +126,11 @@ public final class PrivateStoreLifecycle {
                 }
                 privateDirectory(dir);
                 privateFile(ready);
-                if(Files.size(ready)!=READY.length || !Arrays.equals(Files.readAllBytes(ready),READY))
-                    throw new GeneralSecurityException("incomplete or incompatible store initialization");
-                // No createNew on an open failure, even for an empty store.
-                return new SecureRecordStore(dir,keys.openExisting(),"local-v1");
+                byte[] marker=readMarker(ready);
+                // No createNew on any open failure, even for an empty store.
+                KeyEnvelope envelope=keys.openExisting();
+                byte[] identity=envelope.open(marker,MARKER_CONTEXT);
+                return new SecureRecordStore(dir,envelope,profile(identity));
             }
         }
     }
