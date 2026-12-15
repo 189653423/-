@@ -37,6 +37,14 @@ public final class AndroidKeyProvider {
             !Arrays.equals(info.getBlockModes(), new String[]{KeyProperties.BLOCK_MODE_GCM}) ||
             !Arrays.equals(info.getEncryptionPaddings(), new String[]{KeyProperties.ENCRYPTION_PADDING_NONE}))
             throw new GeneralSecurityException("local key authorization mismatch");
+        // Hardware-backed local keys must not be exportable through JCA.
+        byte[] encoded=key.getEncoded();
+        if (encoded != null) {
+            Arrays.fill(encoded,(byte)0);
+            throw new GeneralSecurityException("exportable local key rejected");
+        }
+        if (key.getFormat()!=null)
+            throw new GeneralSecurityException("unexpected local key export format");
         return new KeyEnvelope(key);
     }
     // Invoke only on explicit initialization of an empty local store. Never on read failure.
