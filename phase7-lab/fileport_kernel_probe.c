@@ -1,6 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Native own-socket capability lifetime check. No foreign task or descriptor.
 #include <mach/mach.h>
+#include <mach/task_special_ports.h>
+#include <spawn.h>
+#include <signal.h>
+#include <stdint.h>
+#include <limits.h>
 #include <sys/socket.h>
 #include <sys/time.h>
 #include <dlfcn.h>
@@ -16,6 +21,12 @@
 
 typedef int (*makeport_fn)(int,mach_port_t *);
 typedef int (*makefd_fn)(mach_port_t);
+extern kern_return_t bootstrap_check_in(mach_port_t,const char*,mach_port_t*);
+extern kern_return_t bootstrap_look_up(mach_port_t,const char*,mach_port_t*);
+extern char **environ;
+static const char service[]="dev.idroid.phase7.fileport-transfer";
+static const char self_path[]="/usr/local/bin/fileport-capability-probe";
+
 
 static int exchange(int a,int b,char expected) {
     char got=0;
@@ -113,109 +124,180 @@ static int verify_dispositions(makeport_fn makeport,makefd_fn makefd) {
     int fd=makefd(fp);
     if(fd<0 || !exchange(fd,p[1],'V'))passed=0;
     if(fd>=0)close(fd);
-    if(mach_port_destroy(mach_task_self(),dest)!=KERN_SUCCESS)passed=0;
-    if(mach_port_deallocate(mach_task_self(),fp)!=KERN_SUCCESS)passed=0;
+    // Both rejected sends must leave the receive queue empty. Release the
+    // receive and send references explicitly; mach_port_destroy is not
+    // implemented by the pinned guest kernel's MIG surface.
+    union { mach_msg_header_t h; unsigned char bytes[256]; } empty;
+    memset(&empty,0,sizeof empty);
+    mach_msg_return_t queue_kr=mach_msg(&empty.h,MACH_RCV_MSG|MACH_RCV_TIMEOUT,0,sizeof empty,dest,0,MACH_PORT_NULL);
+    kern_return_t send_drop=mach_port_deallocate(mach_task_self(),dest);
+    kern_return_t recv_drop=mach_port_mod_refs(mach_task_self(),dest,MACH_PORT_RIGHT_RECEIVE,-1);
+    kern_return_t fp_drop=mach_port_deallocate(mach_task_self(),fp);
+    printf("fileport-invalid-cleanup queue=%#x send=%d recv=%d fp=%d payload-fd=%d\n",
+           queue_kr,send_drop,recv_drop,fp_drop,fd);
+    if(queue_kr!=MACH_RCV_TIMED_OUT || send_drop!=KERN_SUCCESS ||
+       recv_drop!=KERN_SUCCESS || fp_drop!=KERN_SUCCESS)passed=0;
     if(!closed_peer(p[1]))passed=0;
     close(p[1]);
     if(passed)puts("fileport-invalid-dispositions-rejected=pass");
     return passed;
 }
 
+// Use a real launchd MachService declared only in the disposable test job.
+// A fresh exec avoids fork-inherited libSystem registered-port/cache state.
+// A nonce-only message must reach the actual parent before exporting any fd.
+typedef struct { mach_msg_header_t header; uint32_t nonce; } handshake;
+static int child_transfer(int fd,mach_port_t foreign,uint32_t nonce,
+                          makeport_fn makeport,makefd_fn makefd) {
+    int denied=makefd(foreign);
+    if(denied>=0){close(denied);return 20;}
+    mach_port_t boot=MACH_PORT_NULL,dest=MACH_PORT_NULL;
+    kern_return_t kr=task_get_special_port(mach_task_self(),TASK_BOOTSTRAP_PORT,&boot);
+    if(kr!=KERN_SUCCESS || !MACH_PORT_VALID(boot))return 21;
+    kr=bootstrap_look_up(boot,service,&dest);
+    mach_port_deallocate(mach_task_self(),boot);
+    printf("fileport-child-bootstrap kr=%d dest=%#x pid=%d\n",kr,dest,getpid());
+    if(kr!=KERN_SUCCESS || !MACH_PORT_VALID(dest))return 22;
+    handshake hello;
+    memset(&hello,0,sizeof hello);
+    hello.header.msgh_bits=MACH_MSGH_BITS(MACH_MSG_TYPE_COPY_SEND,0);
+    hello.header.msgh_size=sizeof hello;
+    hello.header.msgh_remote_port=dest;
+    hello.header.msgh_id=0x464f;
+    hello.nonce=nonce;
+    kr=mach_msg(&hello.header,MACH_SEND_MSG|MACH_SEND_TIMEOUT,sizeof hello,0,MACH_PORT_NULL,5000,MACH_PORT_NULL);
+    char ack=0;
+    if(kr!=MACH_MSG_SUCCESS || read(fd,&ack,1)!=1 || ack!='A')return 23;
+    // The parent has proved receipt on its own receive right; only now
+    // export the socket and move its actual Mach send right.
+    mach_port_t name=MACH_PORT_NULL;
+    if(makeport(fd,&name) || !MACH_PORT_VALID(name))return 24;
+    close(fd);
+    fileport_message msg;
+    memset(&msg,0,sizeof msg);
+    msg.header.msgh_bits=MACH_MSGH_BITS(MACH_MSG_TYPE_COPY_SEND,0)|MACH_MSGH_BITS_COMPLEX;
+    msg.header.msgh_size=sizeof msg;
+    msg.header.msgh_remote_port=dest;
+    msg.header.msgh_id=0x4650;
+    msg.body.msgh_descriptor_count=1;
+    msg.descriptor.name=name;
+    msg.descriptor.disposition=MACH_MSG_TYPE_MOVE_SEND;
+    msg.descriptor.type=MACH_MSG_PORT_DESCRIPTOR;
+    kr=mach_msg(&msg.header,MACH_SEND_MSG|MACH_SEND_TIMEOUT,sizeof msg,0,MACH_PORT_NULL,5000,MACH_PORT_NULL);
+    printf("fileport-child-send kr=%#x dest=%#x exported=%#x size=%zu\n",kr,dest,name,sizeof msg);
+    if(kr!=MACH_MSG_SUCCESS)return 25;
+    mach_port_urefs_t refs=0;
+    kern_return_t moved=mach_port_get_refs(mach_task_self(),name,MACH_PORT_RIGHT_SEND,&refs);
+    printf("fileport-child-moved-ref kr=%d refs=%u\n",moved,refs);
+    if(moved==KERN_SUCCESS && refs!=0)return 26;
+    mach_port_deallocate(mach_task_self(),dest);
+    return 0;
+}
 static int verify_transfer(makeport_fn makeport,makefd_fn makefd) {
-    mach_port_t rendezvous=MACH_PORT_NULL, parent_name=MACH_PORT_NULL;
-    int p[2], foreign[2];
-    if(socketpair(AF_UNIX,SOCK_STREAM,0,p) || socketpair(AF_UNIX,SOCK_STREAM,0,foreign))return 0;
-    if(makeport(foreign[0],&parent_name))return 0;
-    close(foreign[0]);
-    if(mach_port_allocate(mach_task_self(),MACH_PORT_RIGHT_RECEIVE,&rendezvous)!=KERN_SUCCESS ||
-       mach_port_insert_right(mach_task_self(),rendezvous,rendezvous,MACH_MSG_TYPE_MAKE_SEND)!=KERN_SUCCESS)return 0;
-    mach_port_t registered[3]={rendezvous,MACH_PORT_NULL,MACH_PORT_NULL};
-    if(mach_ports_register(mach_task_self(),registered,3)!=KERN_SUCCESS)return 0;
-    mach_port_array_t own=NULL;
-    mach_msg_type_number_t own_count=0;
-    kern_return_t register_kr=mach_ports_lookup(mach_task_self(),&own,&own_count);
-    printf("fileport-register-check kr=%d count=%u expected=%#x actual=%#x\n",
-           register_kr,own_count,rendezvous,register_kr==KERN_SUCCESS && own_count?own[0]:0);
-    if(register_kr!=KERN_SUCCESS || own_count<1 || own[0]!=rendezvous)return 0;
-    // Lookup grants a real additional send right; release it before the fork.
-    for(mach_msg_type_number_t i=0;i<own_count;++i)
-        if(MACH_PORT_VALID(own[i]) && mach_port_deallocate(mach_task_self(),own[i])!=KERN_SUCCESS)return 0;
-    pid_t pid=fork();
-    if(pid<0)return 0;
-    if(pid==0) {
-        close(p[1]); close(foreign[1]);
-        // A name from the parent's task is NOT an inherited send right.
-        int denied=makefd(parent_name);
-        if(denied>=0){close(denied);_exit(20);}
-        mach_port_array_t names=NULL;
-        mach_msg_type_number_t count=0;
-        if(mach_ports_lookup(mach_task_self(),&names,&count)!=KERN_SUCCESS || count<1 ||
-           !MACH_PORT_VALID(names[0]))_exit(21);
-        mach_port_t name=MACH_PORT_NULL;
-        if(makeport(p[0],&name))_exit(22);
-        close(p[0]);
-        fileport_message msg;
-        memset(&msg,0,sizeof msg);
-        msg.header.msgh_bits=MACH_MSGH_BITS(MACH_MSG_TYPE_COPY_SEND,0)|MACH_MSGH_BITS_COMPLEX;
-        msg.header.msgh_size=sizeof msg;
-        msg.header.msgh_remote_port=names[0];
-        msg.header.msgh_id=0x4650;
-        msg.body.msgh_descriptor_count=1;
-        msg.descriptor.name=name;
-        msg.descriptor.disposition=MACH_MSG_TYPE_MOVE_SEND;
-        msg.descriptor.type=MACH_MSG_PORT_DESCRIPTOR;
-        mach_msg_return_t send_kr=mach_msg(&msg.header,MACH_SEND_MSG|MACH_SEND_TIMEOUT,sizeof msg,0,MACH_PORT_NULL,3000,MACH_PORT_NULL);
-        printf("fileport-child-send kr=%#x dest=%#x exported=%#x size=%zu\n",send_kr,names[0],name,sizeof msg);
-        if(send_kr!=MACH_MSG_SUCCESS)_exit(23);
-        mach_port_urefs_t refs=0;
-        kern_return_t moved=mach_port_get_refs(mach_task_self(),name,MACH_PORT_RIGHT_SEND,&refs);
-        printf("fileport-child-moved-ref kr=%d refs=%u\n",moved,refs);
-        if(moved==KERN_SUCCESS && refs!=0)_exit(24);
-        _exit(0);
-    }
-    close(p[0]);
+    mach_port_t rendezvous=MACH_PORT_NULL,parent_name=MACH_PORT_NULL,boot=MACH_PORT_NULL;
+    int p[2]={-1,-1},foreign[2]={-1,-1};
+    pid_t pid=-1;
+    int fd=-1,passed=0;
+    kern_return_t kr=task_get_special_port(mach_task_self(),TASK_BOOTSTRAP_PORT,&boot);
+    if(kr!=KERN_SUCCESS || !MACH_PORT_VALID(boot))goto cleanup;
+    kr=bootstrap_check_in(boot,service,&rendezvous);
+    mach_port_deallocate(mach_task_self(),boot); boot=MACH_PORT_NULL;
+    printf("fileport-parent-checkin kr=%d port=%#x pid=%d\n",kr,rendezvous,getpid());
+    if(kr!=KERN_SUCCESS || !MACH_PORT_VALID(rendezvous))goto cleanup;
+    mach_port_type_t type=0;
+    if(mach_port_type(mach_task_self(),rendezvous,&type)!=KERN_SUCCESS ||
+       !(type&MACH_PORT_TYPE_RECEIVE))goto cleanup;
+    if(socketpair(AF_UNIX,SOCK_STREAM,0,p) || socketpair(AF_UNIX,SOCK_STREAM,0,foreign))goto cleanup;
+    struct timeval tv={8,0};
+    for(int i=0;i<2;++i)
+        if(setsockopt(p[i],SOL_SOCKET,SO_RCVTIMEO,&tv,sizeof tv) ||
+           setsockopt(p[i],SOL_SOCKET,SO_SNDTIMEO,&tv,sizeof tv))goto cleanup;
+    if(makeport(foreign[0],&parent_name))goto cleanup;
+    close(foreign[0]); foreign[0]=-1;
+    // Explicit inherited data fd; the parent and child own opposite ends.
+    // Avoid reusing any of the three active fixture fds.
+    int childfd=64;
+    while(childfd==p[0] || childfd==p[1] || childfd==foreign[1])++childfd;
+    uint32_t nonce=arc4random();
+    if(!nonce)nonce=1;
+    char fdarg[24],foreignarg[24],noncearg[24];
+    snprintf(fdarg,sizeof fdarg,"%d",childfd);
+    snprintf(foreignarg,sizeof foreignarg,"%u",parent_name);
+    snprintf(noncearg,sizeof noncearg,"%u",nonce);
+    char *args[]={(char*)self_path,"--transfer-child",fdarg,foreignarg,noncearg,NULL};
+    posix_spawn_file_actions_t actions;
+    int rc=posix_spawn_file_actions_init(&actions);
+    if(rc)goto cleanup;
+    rc=posix_spawn_file_actions_adddup2(&actions,p[0],childfd);
+    if(!rc)rc=posix_spawn_file_actions_addclose(&actions,p[0]);
+    if(!rc)rc=posix_spawn_file_actions_addclose(&actions,p[1]);
+    if(!rc)rc=posix_spawn_file_actions_addclose(&actions,foreign[1]);
+    if(!rc)rc=posix_spawn(&pid,self_path,&actions,NULL,args,environ);
+    posix_spawn_file_actions_destroy(&actions);
+    if(rc) { printf("fileport-spawn-failed=%d\n",rc);pid=-1;goto cleanup; }
+    close(p[0]);p[0]=-1;
+    union { handshake hello; unsigned char bytes[256]; } hi;
+    memset(&hi,0,sizeof hi);
+    mach_msg_return_t hello_kr=mach_msg(&hi.hello.header,MACH_RCV_MSG|MACH_RCV_TIMEOUT,0,sizeof hi,rendezvous,8000,MACH_PORT_NULL);
+    printf("fileport-parent-handshake kr=%#x id=%#x size=%u nonce-match=%d\n",
+           hello_kr,hi.hello.header.msgh_id,hi.hello.header.msgh_size,hi.hello.nonce==nonce);
+    if(hello_kr!=MACH_MSG_SUCCESS || hi.hello.header.msgh_id!=0x464f ||
+       hi.hello.header.msgh_size!=sizeof(handshake) ||
+       (hi.hello.header.msgh_bits&MACH_MSGH_BITS_COMPLEX) || hi.hello.nonce!=nonce ||
+       write(p[1],"A",1)!=1)goto cleanup;
+    puts("fileport-real-rendezvous-verified=pass");
     int st=0;
-    if(waitpid(pid,&st,0)!=pid || !WIFEXITED(st) || WEXITSTATUS(st)!=0) {
-        printf("fileport-child-status=%d\n",st);return 0;
+    pid_t waited;
+    do { waited=waitpid(pid,&st,0); } while(waited<0 && errno==EINTR);
+    if(waited!=pid)goto cleanup;
+    pid=-1;
+    if(!WIFEXITED(st) || WEXITSTATUS(st)!=0) {
+        printf("fileport-child-status=%d\n",st);goto cleanup;
     }
     puts("fileport-foreign-name-rejected=pass");
     struct pollfd pending={p[1],POLLIN,0};
     int before=poll(&pending,1,0);
     printf("fileport-queued-socket-before-receive poll=%d revents=%#x errno=%d\n",before,pending.revents,errno);
-    if(before!=0)return 0;
+    if(before!=0)goto cleanup;
     union { fileport_message msg; unsigned char bytes[256]; } in;
     memset(&in,0,sizeof in);
-    mach_msg_return_t recv_kr=mach_msg(&in.msg.header,MACH_RCV_MSG|MACH_RCV_TIMEOUT,0,sizeof in,rendezvous,3000,MACH_PORT_NULL);
+    mach_msg_return_t recv_kr=mach_msg(&in.msg.header,MACH_RCV_MSG|MACH_RCV_TIMEOUT,0,sizeof in,rendezvous,5000,MACH_PORT_NULL);
     printf("fileport-parent-receive kr=%#x id=%#x bits=%#x size=%u count=%u type=%u name=%#x\n",
            recv_kr,in.msg.header.msgh_id,in.msg.header.msgh_bits,in.msg.header.msgh_size,
            in.msg.body.msgh_descriptor_count,(unsigned)in.msg.descriptor.type,in.msg.descriptor.name);
     if(recv_kr!=MACH_MSG_SUCCESS || in.msg.header.msgh_id!=0x4650 ||
+       in.msg.header.msgh_size!=sizeof(fileport_message) ||
        !(in.msg.header.msgh_bits&MACH_MSGH_BITS_COMPLEX) ||
        in.msg.body.msgh_descriptor_count!=1 || in.msg.descriptor.type!=MACH_MSG_PORT_DESCRIPTOR ||
-       !MACH_PORT_VALID(in.msg.descriptor.name))return 0;
+       !MACH_PORT_VALID(in.msg.descriptor.name))goto cleanup;
     mach_port_urefs_t refs=0;
     kern_return_t ref_kr=mach_port_get_refs(mach_task_self(),in.msg.descriptor.name,MACH_PORT_RIGHT_SEND,&refs);
     printf("fileport-parent-received-ref kr=%d refs=%u\n",ref_kr,refs);
-    if(ref_kr!=KERN_SUCCESS || refs!=1)return 0;
-    int fd=makefd(in.msg.descriptor.name);
+    if(ref_kr!=KERN_SUCCESS || refs!=1)goto cleanup;
+    fd=makefd(in.msg.descriptor.name);
     printf("fileport-parent-makefd fd=%d errno=%d\n",fd,errno);
-    if(fd<0 || !exchange(fd,p[1],'T'))return 0;
+    if(fd<0 || !exchange(fd,p[1],'T'))goto cleanup;
     puts("fileport-queued-right-payload=pass");
     kern_return_t drop_kr=mach_port_deallocate(mach_task_self(),in.msg.descriptor.name);
     printf("fileport-parent-drop kr=%d\n",drop_kr);
-    if(drop_kr!=KERN_SUCCESS)return 0;
-    close(fd);
-    if(!closed_peer(p[1]))return 0;
-    close(p[1]);
+    if(drop_kr!=KERN_SUCCESS)goto cleanup;
+    close(fd);fd=-1;
+    if(!closed_peer(p[1]))goto cleanup;
+    close(p[1]);p[1]=-1;
     puts("fileport-transferred-final-eof=pass");
-    if(mach_port_deallocate(mach_task_self(),parent_name)!=KERN_SUCCESS ||
-       !closed_peer(foreign[1]))return 0;
-    close(foreign[1]);
-    mach_port_t empty[3]={MACH_PORT_NULL,MACH_PORT_NULL,MACH_PORT_NULL};
-    if(mach_ports_register(mach_task_self(),empty,3)!=KERN_SUCCESS)return 0;
-    mach_port_destroy(mach_task_self(),rendezvous);
-    puts("fileport-queued-right-survives-exporter-exit=pass");
-    return 1;
+    if(mach_port_deallocate(mach_task_self(),parent_name)!=KERN_SUCCESS)goto cleanup;
+    parent_name=MACH_PORT_NULL;
+    if(!closed_peer(foreign[1]))goto cleanup;
+    passed=1;
+cleanup:
+    if(pid>0) { kill(pid,SIGKILL); while(waitpid(pid,NULL,0)<0 && errno==EINTR){} }
+    if(fd>=0)close(fd);
+    if(MACH_PORT_VALID(parent_name))mach_port_deallocate(mach_task_self(),parent_name);
+    if(MACH_PORT_VALID(boot))mach_port_deallocate(mach_task_self(),boot);
+    if(MACH_PORT_VALID(rendezvous))mach_port_mod_refs(mach_task_self(),rendezvous,MACH_PORT_RIGHT_RECEIVE,-1);
+    for(int i=0;i<2;++i) { if(p[i]>=0)close(p[i]); if(foreign[i]>=0)close(foreign[i]); }
+    if(passed)puts("fileport-queued-right-survives-exporter-exit=pass");
+    return passed;
 }
 
 static int verify_reuse(makeport_fn makeport) {
@@ -235,12 +317,25 @@ static int verify_reuse(makeport_fn makeport) {
     return 1;
 }
 
-int main(void) {
+int main(int argc,char **argv) {
     setvbuf(stdout,NULL,_IONBF,0);
     alarm(180);
+    signal(SIGPIPE,SIG_IGN);
     makeport_fn makeport=(makeport_fn)dlsym(RTLD_DEFAULT,"fileport_makeport");
     makefd_fn makefd=(makefd_fn)dlsym(RTLD_DEFAULT,"fileport_makefd");
     if(!makeport || !makefd)return 1;
+    if(argc==5 && !strcmp(argv[1],"--transfer-child")) {
+        char *end=NULL;
+        errno=0;
+        unsigned long fd=strtoul(argv[2],&end,10);
+        if(errno || *end || fd>INT_MAX)return 2;
+        unsigned long foreign=strtoul(argv[3],&end,10);
+        if(errno || *end || foreign>UINT32_MAX || !MACH_PORT_VALID((mach_port_t)foreign))return 2;
+        unsigned long nonce=strtoul(argv[4],&end,10);
+        if(errno || *end || !nonce || nonce>UINT32_MAX)return 2;
+        return child_transfer((int)fd,(mach_port_t)foreign,(uint32_t)nonce,makeport,makefd);
+    }
+    if(argc!=1)return 2;
     int a[2]={-1,-1};
     if(socketpair(AF_UNIX,SOCK_STREAM,0,a))return 1;
     struct timeval tv={2,0};
