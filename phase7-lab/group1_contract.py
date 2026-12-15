@@ -64,3 +64,14 @@ def delete_observation(index,sequence,issued_sequence,typed,change):
     if sequence<=issued_sequence or not 0<=index<=2 or change<.3:
         return False
     return typed is None if index==0 else typed==("a" if index==1 else "")
+
+def target_watchdogs(boot,target):
+    """Recognize original launch AND scene watchdogs by exact bundle identity."""
+    bundle={"account-keyboard":"com.apple.Preferences",
+            "files":"com.apple.DocumentsApp",
+            "contacts":"com.apple.MobileAddressBook"}.get(target)
+    if not bundle:
+        return []
+    token="app<"+bundle+"("
+    return [line for line in boot.splitlines() if
+            "watchdog transgression:" in line and token in line]
