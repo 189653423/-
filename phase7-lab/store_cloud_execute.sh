@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# One additional parallel, disposable OFFLINE firmware boot; no user data.
+# One additional sequential, disposable OFFLINE firmware boot; no user data.
 set -euo pipefail
 lab="$GITHUB_WORKSPACE/phase7-lab"
 cd "$RUNNER_TEMP/idroid-src"
@@ -20,7 +20,7 @@ for probe in account-startup store-cloud-startup; do
 done
 python3 "$lab/stage_account.py" "$root" --disposable-offline
 python3 "$lab/stage_store_cloud.py" "$root" --disposable-offline --group store --group cloud > "$RUNNER_TEMP/store-cloud-manifest.json"
-cp "$root/usr/local/share/idroid-phase7/account-startup.json" "$RUNNER_TEMP/account-manifest.json"
+cp "$root/usr/local/share/idroid-phase7/account-startup.json" "$RUNNER_TEMP/store-cloud-account-manifest.json"
 account="$root/private/var/tmp/phase7-account-startup.log"
 probe="$root/private/var/tmp/phase7-store-cloud.log"
 rm -f "$account" "$probe"
@@ -52,12 +52,10 @@ while [ "$SECONDS" -lt "$deadline" ]; do
 done
 stop_guest
 trap - EXIT
-for name in account-startup store-cloud; do
-    src="$root/private/var/tmp/phase7-$name.log"
-    if [ -f "$src" ]; then cp "$src" "$RUNNER_TEMP/$name.log"; cat "$RUNNER_TEMP/$name.log"; fi
-done
+if [ -f "$account" ]; then cp "$account" "$RUNNER_TEMP/store-cloud-account-startup.log"; cat "$RUNNER_TEMP/store-cloud-account-startup.log"; fi
+if [ -f "$probe" ]; then cp "$probe" "$RUNNER_TEMP/store-cloud.log"; cat "$RUNNER_TEMP/store-cloud.log"; fi
 status=0
 grep -qx 'offline namespace verified' "$RUNNER_TEMP/store-cloud-boot.log" || status=1
-python3 "$lab/check_account_startup.py" "$RUNNER_TEMP/account-manifest.json" "$RUNNER_TEMP/store-cloud-boot.log" "$RUNNER_TEMP/account-startup.log" | tee "$RUNNER_TEMP/account-results.json" || status=1
+python3 "$lab/check_account_startup.py" "$RUNNER_TEMP/store-cloud-account-manifest.json" "$RUNNER_TEMP/store-cloud-boot.log" "$RUNNER_TEMP/store-cloud-account-startup.log" | tee "$RUNNER_TEMP/store-cloud-account-results.json" || status=1
 python3 "$lab/check_store_cloud.py" all "$RUNNER_TEMP/store-cloud-manifest.json" "$RUNNER_TEMP/store-cloud-boot.log" "$RUNNER_TEMP/store-cloud.log" | tee "$RUNNER_TEMP/store-cloud-results.json" || status=1
 test "$status" = 0
