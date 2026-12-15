@@ -53,6 +53,20 @@ def eager_original(root,prepared,names):
         result[name]={"label":stock["Label"],"executable":wanted,"mach_services":active}
     return result
 
+FILEPORT_SERVICE="dev.idroid.phase7.fileport-transfer"
+FILEPORT_JOB="/System/Library/LaunchDaemons/dev.idroid.phase7.group1.fileport.plist"
+
+def add_fileport_service(jobs):
+    """Only the disposable native test's own job may receive this service."""
+    job=jobs[FILEPORT_JOB]
+    if job.get("Label")!="dev.idroid.phase7.group1.fileport" or job.get("ProgramArguments")!=["/usr/local/bin/fileport-capability-probe"] or job.get("UserName")!="mobile" or "MachServices" in job:
+        raise ValueError("unexpected synthetic job identity")
+    for item in jobs.values():
+        services=item.get("MachServices",{}) if isinstance(item,dict) else {}
+        if isinstance(services,dict) and FILEPORT_SERVICE in services:
+            raise ValueError("duplicate synthetic Mach service")
+    job["MachServices"]={FILEPORT_SERVICE:True}
+
 def stage(root,target,*,fileport_owner=False):
     root=root.resolve(strict=True)
     if target not in TARGETS: raise ValueError("invalid target")
@@ -98,13 +112,7 @@ def stage(root,target,*,fileport_owner=False):
         "StandardOutPath":"/private/var/tmp/phase7-fileport-capability.log",
         "StandardErrorPath":"/private/var/tmp/phase7-fileport-capability.log"}
     if fileport_owner:
-        # Only the disposable Group 2 job owns this synthetic service.
-        # Do not replace existing service names or grant new privileges.
-        service="dev.idroid.phase7.fileport-transfer"
-        if any(isinstance(j,dict) and service in j.get("MachServices",{})
-               for j in jobs.values() if isinstance(j,dict) and isinstance(j.get("MachServices",{}),dict)):
-            raise ValueError("duplicate synthetic Mach service")
-        jobs["/System/Library/LaunchDaemons/"+label+".plist"]["MachServices"]={service:True}
+        add_fileport_service(jobs)
     write(root/CACHE,prepared)
     return {"target":target,"daemons":daemons,"accounts":manifest["account_jobs"],
             "scope":"original service scheduling and isolated functional checks; no credentials or cloud data"}
