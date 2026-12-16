@@ -78,7 +78,16 @@ int main(int argc,char **argv) {
         OSStatus write=add(foreign,initial);
         BOOL writeDenied=expect(@"foreign-add",write,errSecMissingEntitlement);
         if(write==errSecSuccess)SecItemDelete((__bridge CFDictionaryRef)foreign);
-        return finish(denied&&writeDenied);
+        NSDictionary *change=@{(__bridge NSString*)kSecValueData:initial};
+        OSStatus update=SecItemUpdate((__bridge CFDictionaryRef)q,(__bridge CFDictionaryRef)change);
+        printf("foreign-update status=%d\n",(int)update);
+        BOOL updateDenied=(update==errSecMissingEntitlement||update==errSecItemNotFound);
+        OSStatus removal=SecItemDelete((__bridge CFDictionaryRef)q);
+        printf("foreign-delete status=%d\n",(int)removal);
+        BOOL deleteDenied=(removal==errSecMissingEntitlement||removal==errSecItemNotFound);
+        // Owner's separately launched post-reboot verifier must still
+        // read the original updated synthetic value before its own deletion.
+        return finish(denied&&writeDenied&&updateDenied&&deleteDenied);
     }
     if(OWNER && [mode isEqual:@"verify"]){
         if(!expect(@"reboot-read",read_item(q,&actual),errSecSuccess)||![actual isEqual:updated])return finish(NO);
