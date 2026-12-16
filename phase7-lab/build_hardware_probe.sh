@@ -12,7 +12,7 @@ test -s "$jar"
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 mkdir "$work/classes" "$work/dex"
-sources=(KeyEnvelope.java SecureRecordStore.java PrivateStoreLifecycle.java PrivateStoreRootPolicy.java AndroidKeyProvider.java AndroidPrivateStore.java OpaqueKeyStore.java AndroidHardwareProbe.java)
+sources=(KeyEnvelope.java SecureRecordStore.java PrivateStoreLifecycle.java PrivateStoreRootPolicy.java AndroidKeyProvider.java AndroidPrivateStore.java OpaqueKeyStore.java AndroidIsolationWorker.java AndroidIsolationProbe.java AndroidProbeActivity.java AndroidHardwareProbe.java)
 cd "$lab"
 javac --release 8 -Xlint:all,-options,-deprecation -Werror -cp "$jar" -d "$work/classes" "${sources[@]}"
 mapfile -d '' classes < <(find "$work/classes" -name '*.class' -print0)
