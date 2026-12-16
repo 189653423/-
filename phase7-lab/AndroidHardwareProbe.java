@@ -158,19 +158,25 @@ public final class AndroidHardwareProbe extends Instrumentation {
         require(Files.isRegularFile(directory(app).resolve(".initialized")),"marker removed unexpectedly");
         result.putString("missing-key-no-regeneration","PASS");
     }
+    static void execute(Context context,String mode,Bundle result) throws Exception {
+        Context app=context.getApplicationContext();
+        require(app!=null && PACKAGE.equals(app.getPackageName()) &&
+            app.getApplicationInfo().uid==Process.myUid(),"dedicated test package/UID required");
+        require(Build.VERSION.SDK_INT>=26,"API 26 required");
+        result.putString("device",Build.MANUFACTURER+" "+Build.MODEL);
+        result.putInt("android-api",Build.VERSION.SDK_INT);
+        if("initialize".equals(mode))initialize(app,result);
+        else if("isolation".equals(mode))AndroidIsolationProbe.run(app,result);
+        else if("reopen".equals(mode))reopen(app,result);
+        else if("missing-key".equals(mode))missingKey(app,result);
+        else throw new GeneralSecurityException("explicit synthetic probe mode required");
+        result.putString("scope","synthetic Android hardware and isolated worker only; not Apple SEP/AKS or full guest isolation");
+    }
     @Override public void onStart() {
         Bundle result=new Bundle();
         try {
-            Context app=getTargetContext().getApplicationContext();
-            require(app!=null && PACKAGE.equals(app.getPackageName()) &&
-                PACKAGE.equals(getContext().getPackageName()) &&
-                app.getApplicationInfo().uid==Process.myUid(),"dedicated test package/UID required");
-            require(Build.VERSION.SDK_INT>=26,"API 26 required");
-            if("initialize".equals(mode))initialize(app,result);
-            else if("reopen".equals(mode))reopen(app,result);
-            else if("missing-key".equals(mode))missingKey(app,result);
-            else throw new GeneralSecurityException("explicit initialize/reopen/missing-key mode required");
-            result.putString("scope","synthetic local Android hardware only; not Apple SEP/AKS/guest isolation");
+            require(PACKAGE.equals(getContext().getPackageName()),"dedicated instrumentation package required");
+            execute(getTargetContext(),mode,result);
             finish(Activity.RESULT_OK,result);
         } catch(Exception | AssertionError failure) {
             result.putString("failure",failure.getClass().getName()+": "+failure.getMessage());
