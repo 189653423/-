@@ -137,7 +137,7 @@ def check(directory,target,app_path,pid,post,crud_root=None):
                         item=found[0];rel=Path(item.get("path",""))
                         root=Path(crud_root).resolve(strict=True)
                         path=root/rel
-                        safe=not rel.is_absolute() and ".." not in rel.parts and rel.parts[:3]==("private","var","mobile") and rel.name==fixture and path.parent.resolve().is_relative_to(root) and isinstance(item.get("ino"),int) and item["ino"]>0 and not os.path.lexists(path)
+                        safe=not rel.is_absolute() and ".." not in rel.parts and rel.name.casefold()==fixture and (root/"private/var/mobile").resolve().is_relative_to(root) and path.parent.resolve().is_relative_to((root/"private/var/mobile").resolve()) and isinstance(item.get("ino"),int) and item["ino"]>0 and not os.path.lexists(path)
                     add("folder-created-and-original-path-removed",safe and final.get("created")==found[0] and final.get("filesystem_original_absent") is True)
                     add("folder-final-empty-listing",empty_local((p/"crud-deleted.tsv").read_text(),*SIZE) and frames["deleted"][1][-1]==terminal[-1])
                     add("folder-no-explicit-failure",not (p/"crud-failed.json").exists())
