@@ -1,8 +1,8 @@
-name: Phase 7 hardware device probe SDK compile only (no APK)
+name: Phase 7 disposable physical hardware and isolation probe
 on:
   push:
     branches: [stability-apple-services]
-    paths: ['phase7-lab/AndroidHardwareProbe.java', 'phase7-lab/hardware-probe-manifest.xml', 'phase7-lab/build_hardware_probe.sh', '.github/workflows/phase7-hardware-probe.yml']
+    paths: ['phase7-lab/AndroidHardwareProbe.java', 'phase7-lab/AndroidIsolationWorker.java', 'phase7-lab/AndroidIsolationProbe.java', 'phase7-lab/AndroidProbeActivity.java', 'phase7-lab/OpaqueKeyStore.java', 'phase7-lab/hardware-probe-manifest.xml', 'phase7-lab/build_hardware_probe.sh', '.github/workflows/phase7-hardware-probe.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -30,10 +30,37 @@ jobs:
           assert r.find("instrumentation").attrib[a+"targetPackage"]==r.attrib["package"]
           assert r.find("application").attrib[a+"allowBackup"]=="false"
           assert r.find("application").attrib[a+"debuggable"]=="false"
+          app=r.find("application")
+          assert app.attrib[a+"usesCleartextTraffic"]=="false"
+          services=app.findall("service")
+          assert len(services)==1
+          assert services[0].attrib[a+"name"]=="dev.idroid.phase7.AndroidIsolationWorker"
+          assert services[0].attrib[a+"exported"]=="false"
+          assert services[0].attrib[a+"isolatedProcess"]=="true"
+          activities=app.findall("activity")
+          assert len(activities)==1 and activities[0].attrib[a+"name"]=="dev.idroid.phase7.AndroidProbeActivity"
           PY
           sdk="$ANDROID_HOME/platforms/android-35/android.jar"
           if [ ! -f "$sdk" ]; then "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35"; fi
           mkdir -p "$RUNNER_TEMP/classes"
-          javac --release 8 -Xlint:all,-options,-deprecation -Werror -cp "$sdk" -d "$RUNNER_TEMP/classes" KeyEnvelope.java SecureRecordStore.java PrivateStoreLifecycle.java PrivateStoreRootPolicy.java AndroidKeyProvider.java AndroidPrivateStore.java OpaqueKeyStore.java AndroidHardwareProbe.java
+          javac --release 8 -Xlint:all,-options,-deprecation -Werror -cp "$sdk" -d "$RUNNER_TEMP/classes" KeyEnvelope.java SecureRecordStore.java PrivateStoreLifecycle.java PrivateStoreRootPolicy.java AndroidKeyProvider.java AndroidPrivateStore.java OpaqueKeyStore.java AndroidIsolationWorker.java AndroidIsolationProbe.java AndroidProbeActivity.java AndroidHardwareProbe.java
           test -s "$RUNNER_TEMP/classes/dev/idroid/phase7/AndroidHardwareProbe.class"
-          echo "SDK compile only. Device execution and hardware security are NOT verified."
+          test -s "$RUNNER_TEMP/classes/dev/idroid/phase7/AndroidIsolationWorker.class"
+          test -s "$RUNNER_TEMP/classes/dev/idroid/phase7/AndroidProbeActivity.class"
+      - name: Build separately signed disposable probe APK
+        run: |
+          set -euxo pipefail
+          export ANDROID_BUILD_TOOLS="$ANDROID_HOME/build-tools/35.0.0"
+          if [ ! -x "$ANDROID_BUILD_TOOLS/apksigner" ]; then "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "build-tools;35.0.0"; fi
+          bash phase7-lab/build_hardware_probe.sh "$RUNNER_TEMP/idroid-hardware-probe.apk"
+          "$ANDROID_BUILD_TOOLS/aapt2" dump badging "$RUNNER_TEMP/idroid-hardware-probe.apk" > "$RUNNER_TEMP/probe-badging.txt"
+          grep -Fq "package: name='dev.idroid.phase7.hardwareprobe'" "$RUNNER_TEMP/probe-badging.txt"
+          grep -Fq "launchable-activity: name='dev.idroid.phase7.AndroidProbeActivity'" "$RUNNER_TEMP/probe-badging.txt"
+          ! grep -q '^uses-permission:' "$RUNNER_TEMP/probe-badging.txt"
+          echo "Only a synthetic test APK. No physical device execution, iDroid integration or Apple service acceptance."
+      - uses: actions/upload-artifact@v4
+        with:
+          name: idroid-hardware-probe
+          path: ${{ runner.temp }}/idroid-hardware-probe.apk
+          if-no-files-found: error
+          retention-days: 7
