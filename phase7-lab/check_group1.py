@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
 """Fail-closed evidence checks for group 1; semantic review remains explicit."""
-import hashlib,json,re,struct,sys,zlib
+import hashlib,json,os,re,struct,sys,zlib
 from pathlib import Path
 from check_local_services import check as check_local
 from group1_panel import (SIZE,CONTACTS,FILES_ERROR,RECENTS,TUTORIAL,
                          match,field_pixels,deletion_pixels,difference,observed_keyboard,ERROR_BACK,score)
 from group1_contract import parse_destination,destination_header,provider_negative,delete_observation,target_watchdogs
 from group1_observations import browse_location,browse_selected,typed_text
+from group1_folder_crud import lines_from_tsv,unique,empty_local
 from panel_service_keyboard import matches_form,form_scores
 
 def read_frame(directory,name):
@@ -38,7 +39,7 @@ def read_frame(directory,name):
     if digest!=report["frame_sha256"]:raise ValueError("scanout digest mismatch")
     return report,(w,h,report["sequence"],pixels,digest)
 
-def check(directory,target,app_path,pid,post):
+def check(directory,target,app_path,pid,post,crud_root=None):
     p=directory/"group1-panel"
     boot=(directory/"group1-boot.log").read_text(errors="replace")
     manifest=json.loads((directory/"group1-manifest.json").read_text())
@@ -108,11 +109,38 @@ def check(directory,target,app_path,pid,post):
                 before=browse_location(lframe)
                 add("actual-browse-and-local-row",before is not None and loc["pid"]==int(pid) and tuple((loc["x"],loc["y"]))==before[0] and loc["browse_scores"]==before[1])
                 local_frame,dframe=read_frame(p,"local-destination")
-                add("actual-destination-frame",local_frame["pid"]==int(pid) and dframe[-1]==terminal[-1] and destination_header(dframe) is not None and destination_header(dframe)!=destination_header(lframe))
+                add("actual-destination-frame",local_frame["pid"]==int(pid) and (dframe[-1]==terminal[-1] or crud_root is not None) and destination_header(dframe) is not None and destination_header(dframe)!=destination_header(lframe))
                 labels=parse_destination((p/"local-destination.tsv").read_text(),*SIZE)
                 add("actual-local-destination-labels",labels["passed"] and report["local_labels"]==labels)
                 add("changed-local-screen",terminal[-1]!=lframe[-1] and not match(terminal,RECENTS) and not match(terminal,FILES_ERROR) and browse_location(terminal) is None and not browse_selected(terminal))
                 scope="native Files local location and meaningful listing plus local Foundation CRUD; not GUI CRUD or cloud synchronization"
+                if crud_root is not None:
+                    scope="native Files local folder creation and deletion, visual and host filesystem evidence; not file editing or registered cloud provider access"
+                    fixture=report.get("fixture","")
+                    add("folder-crud-requested",report.get("folder_crud") is True and re.fullmatch(r"idrd[a-z]{6}",fixture) is not None)
+                    phases=("baseline","menu-tap","new-folder","name-editor","commit","created","folder-long-press","delete","deleted")
+                    frames={phase:read_frame(p,"crud-"+phase) for phase in phases}
+                    add("folder-same-pid",all(m["pid"]==int(pid) and m["fixture"]==fixture for m,_ in frames.values()))
+                    seq=[frames[n][1][2] for n in phases]
+                    add("folder-ordered-actions",seq[0]==seq[1] and seq[1]<seq[2]<seq[3]<seq[4]<seq[5]==seq[6]<seq[7]<seq[8]==terminal[2])
+                    def labels_at(phase):
+                        return lines_from_tsv((p/("crud-"+phase+".tsv")).read_text(),*SIZE)
+                    add("folder-original-empty-listing",empty_local((p/"local-destination.tsv").read_text(),*SIZE) and frames["baseline"][0]["filesystem"]==[] and frames["baseline"][1][-1]==dframe[-1])
+                    add("folder-new-menu-observed",unique(labels_at("new-folder"),"new folder",.07,.75) is not None)
+                    add("folder-name-entered",unique(labels_at("name-editor"),"untitled folder",.08,.72) is not None and unique(labels_at("commit"),fixture,.08,.72) is not None)
+                    add("folder-created-visible",unique(labels_at("created"),fixture,.18,.88) is not None)
+                    add("folder-delete-menu-observed",unique(labels_at("delete"),"delete",.08,.94) is not None and unique(labels_at("delete"),fixture,.04,.90) is not None)
+                    found=frames["created"][0]["filesystem"]
+                    final=frames["deleted"][0]
+                    safe=False
+                    if isinstance(found,list) and len(found)==1 and isinstance(found[0],dict):
+                        item=found[0];rel=Path(item.get("path",""))
+                        root=Path(crud_root).resolve(strict=True)
+                        path=root/rel
+                        safe=not rel.is_absolute() and ".." not in rel.parts and rel.parts[:3]==("private","var","mobile") and rel.name==fixture and path.parent.resolve().is_relative_to(root) and isinstance(item.get("ino"),int) and item["ino"]>0 and not os.path.lexists(path)
+                    add("folder-created-and-original-path-removed",safe and final.get("created")==found[0] and final.get("filesystem_original_absent") is True)
+                    add("folder-final-empty-listing",empty_local((p/"crud-deleted.tsv").read_text(),*SIZE) and frames["deleted"][1][-1]==terminal[-1])
+                    add("folder-no-explicit-failure",not (p/"crud-failed.json").exists())
     result={"target":target,"passed":all(assertions.values()),"assertions":assertions,"scope":scope}
     if target=="provider":
         result["unregistered_caller_rejected"]=provider_negative(native)
@@ -121,12 +149,14 @@ def check(directory,target,app_path,pid,post):
     return result
 
 if __name__=="__main__":
-    try:out=check(Path(sys.argv[1]),sys.argv[2],sys.argv[3],sys.argv[4],sys.argv[5])
+    try:out=check(Path(sys.argv[1]),sys.argv[2],sys.argv[3],sys.argv[4],sys.argv[5],sys.argv[6] if len(sys.argv)==7 else None)
     except (OSError,ValueError,KeyError,IndexError,zlib.error) as e:
         out={"target":sys.argv[2],"passed":False,"error":str(e)}
         directory=Path(sys.argv[1])
         try:
-            if (directory/"group1-panel/local-loading-timeout.json").is_file():
+            if (directory/"group1-panel/crud-failed.json").is_file():
+                out["failure_stage"]="native-folder-crud"
+            elif (directory/"group1-panel/local-loading-timeout.json").is_file():
                 out["failure_stage"]="native-local-directory-still-loading"
             elif (directory/"group1-panel/local-selection-timeout.json").is_file():
                 out["failure_stage"]="native-browse-selection-did-not-transition"
