@@ -4,7 +4,18 @@
     <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="35"/>
     <application android:label="iDroid synthetic hardware probe"
         android:allowBackup="false" android:debuggable="false"
-        android:usesCleartextTraffic="false"/>
+        android:usesCleartextTraffic="false">
+        <activity android:name="dev.idroid.phase7.AndroidProbeActivity"
+            android:exported="true" android:configChanges="orientation|screenSize|keyboardHidden">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.LAUNCHER"/>
+            </intent-filter>
+        </activity>
+        <service android:name="dev.idroid.phase7.AndroidIsolationWorker"
+            android:exported="false" android:isolatedProcess="true"
+            android:process=":isolated_probe"/>
+    </application>
     <instrumentation android:name="dev.idroid.phase7.AndroidHardwareProbe"
         android:targetPackage="dev.idroid.phase7.hardwareprobe"
         android:functionalTest="true"/>
