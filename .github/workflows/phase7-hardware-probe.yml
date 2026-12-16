@@ -34,6 +34,6 @@ jobs:
           sdk="$ANDROID_HOME/platforms/android-35/android.jar"
           if [ ! -f "$sdk" ]; then "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35"; fi
           mkdir -p "$RUNNER_TEMP/classes"
-          javac --release 8 -Xlint:all,-options,-deprecation -Werror -cp "$sdk" -d "$RUNNER_TEMP/classes" KeyEnvelope.java SecureRecordStore.java PrivateStoreLifecycle.java PrivateStoreRootPolicy.java AndroidKeyProvider.java AndroidPrivateStore.java AndroidHardwareProbe.java
+          javac --release 8 -Xlint:all,-options,-deprecation -Werror -cp "$sdk" -d "$RUNNER_TEMP/classes" KeyEnvelope.java SecureRecordStore.java PrivateStoreLifecycle.java PrivateStoreRootPolicy.java AndroidKeyProvider.java AndroidPrivateStore.java OpaqueKeyStore.java AndroidHardwareProbe.java
           test -s "$RUNNER_TEMP/classes/dev/idroid/phase7/AndroidHardwareProbe.class"
           echo "SDK compile only. Device execution and hardware security are NOT verified."
