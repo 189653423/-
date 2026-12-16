@@ -14,6 +14,7 @@ from panel_service_keyboard import sheet_scores,matches_sheet,form_scores,matche
 
 from group1_observations import browse_location,browse_selected,typed_text,StableObservation,files_loading,_neutral_caret
 from group1_contract import destination_header,parse_destination,delete_observation
+from group1_folder_crud import FolderJourney
 
 KEY=0x594b4449
 # Actual original scanouts: QuickPath 16725804735, Contacts 16719219456,
@@ -237,9 +238,11 @@ def local_launch_ready(root,target):
     return True
 
 class Journey:
-    def __init__(self,directory,root,target,control=None):
+    def __init__(self,directory,root,target,control=None,crud=False):
         self.d=directory;self.target=target;self.ready=root/"private/var/idroid/home-ready"
         self.control=control
+        self.crud=crud
+        self.folder=None
         self.root=root
         self.prereqs_ready=False
         self.home_idle=None
@@ -274,6 +277,13 @@ class Journey:
         self.delete_mode=mode;self.since=time.monotonic()
         return True
 
+    def long_press(self,sock,frame,xy):
+        x,y=xy
+        if not (0<x<1 and 0<y<1):raise ValueError("invalid long press")
+        save(self.d,"crud-folder-long-press",frame,pid=self.pid,x=x,y=y,fixture=self.folder.name)
+        sock.sendall(struct.pack("<IIIff",TOUCH,0,0,x,y));time.sleep(.9)
+        sock.sendall(struct.pack("<IIIff",TOUCH,0,2,x,y))
+
     def update(self,sock,frame):
         w,h,_,p,digest=frame
         if (w,h)!=SIZE or self.done:return
@@ -281,6 +291,15 @@ class Journey:
         home=home_scores(w,h,p);on_home=matches_home(home)
         live=fresh_live(self.d);pid=stable_pid(self.d)
         if live and live.get("pid"):self.observed=True
+        if self.folder is not None:
+            try:
+                self.folder.update(sock,frame,pid if not on_home else None)
+                if self.folder.done:
+                    self.finish(frame,local_location_candidate=True,local_labels=self.crud_labels,folder_crud=True,fixture=self.folder.name)
+                elif self.folder.failed:self.advance("folder-crud-failed")
+            except (OSError,ValueError,subprocess.SubprocessError) as e:
+                self.folder.fail(frame,type(e).__name__);self.advance("folder-crud-failed")
+            return
         if self.target=="provider":
             if self.phase=="home" and self.ready.is_file() and pid and self.control is not None and self.control.send():
                 self.pid=pid;save(self.d,"provider-trigger",frame,pid=pid);self.advance("provider-running")
@@ -452,16 +471,25 @@ class Journey:
                 result=verify_destination_once(frame,self.d)
                 save_json(self.d/"local-destination-labels.json",result)
                 if result["passed"]:
-                    self.finish(frame,local_location_candidate=True,local_labels=result)
+                    if self.crud:
+                        try:
+                            self.crud_labels=result
+                            self.folder=FolderJourney(self.root,self.d,pid,frame,(self.d/"local-destination.tsv").read_text(),
+                                save,tap,key,self.long_press,observed_keyboard)
+                            self.folder.begin(sock,frame);self.advance("folder-crud")
+                        except (OSError,ValueError,subprocess.SubprocessError) as e:
+                            save(self.d,"crud-failed",frame,pid=pid,reason=type(e).__name__)
+                            self.advance("folder-crud-failed")
+                    else:self.finish(frame,local_location_candidate=True,local_labels=result)
                 else:
                     # Explicitly retain the true failed destination. No blind
                     # tap, no changed-frame-only pass, no repeat OCR.
                     self.advance("local-destination-unverified")
 
-def capture(directory,root,target,seconds=850):
+def capture(directory,root,target,seconds=850,crud=False):
     directory.mkdir(parents=True,exist_ok=True)
     control=Control() if target!="account-keyboard" else None
-    j=Journey(directory,root,target,control);deadline=time.monotonic()+seconds
+    j=Journey(directory,root,target,control,crud);deadline=time.monotonic()+seconds
     last_saved=-1e9;last_digest=None;count=0
     while time.monotonic()<deadline:
         try:
@@ -485,5 +513,7 @@ def capture(directory,root,target,seconds=850):
     return 0 if j.done or j.phase=="provider-running" else 1
 
 if __name__=="__main__":
-    if len(sys.argv)!=4 or sys.argv[3] not in TARGETS:sys.exit(2)
-    sys.exit(capture(Path(sys.argv[1]),Path(sys.argv[2]),sys.argv[3]))
+    if len(sys.argv) not in (4,5) or sys.argv[3] not in TARGETS:sys.exit(2)
+    crud=len(sys.argv)==5 and sys.argv[4]=="--folder-crud"
+    if len(sys.argv)==5 and (not crud or sys.argv[3]!="files"):sys.exit(2)
+    sys.exit(capture(Path(sys.argv[1]),Path(sys.argv[2]),sys.argv[3],seconds=1070 if crud else 850,crud=crud))
