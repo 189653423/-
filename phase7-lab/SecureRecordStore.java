@@ -66,6 +66,13 @@ public final class SecureRecordStore {
         try (FileChannel dir = FileChannel.open(directory, StandardOpenOption.READ,LinkOption.NOFOLLOW_LINKS)) { dir.force(true); }
     }
     public synchronized void put(String id, byte[] value) throws IOException, GeneralSecurityException {
+        publish(id,value,false);
+    }
+    /** Immutable publication: a second writer may never replace an existing ID. */
+    public synchronized void putNew(String id, byte[] value) throws IOException, GeneralSecurityException {
+        publish(id,value,true);
+    }
+    private void publish(String id, byte[] value, boolean exclusive) throws IOException, GeneralSecurityException {
         Path target = path(id);
         verifyDirectory();
         // Atomic replacement must not silently overwrite an unsafe entry.
@@ -81,7 +88,14 @@ public final class SecureRecordStore {
             }
             verifyDirectory();
             if(Files.exists(target,LinkOption.NOFOLLOW_LINKS))verifyRecord(target);
-            Files.move(tmp, target, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+            if(exclusive) {
+                // Atomic no-replace publication on the same filesystem.
+                // ATOMIC_MOVE alone may overwrite an existing target.
+                Files.createLink(target,tmp);
+                Files.delete(tmp);
+            } else {
+                Files.move(tmp, target, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+            }
             syncDirectory();
         } finally { Files.deleteIfExists(tmp); }
     }
