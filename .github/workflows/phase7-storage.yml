@@ -43,7 +43,9 @@ jobs:
           test -s "$sdk"
           cd phase7-lab
           mkdir -p "$RUNNER_TEMP/android-classes"
-          javac --release 8 -Xlint:all,-options,-deprecation -Werror -cp "$sdk" -d "$RUNNER_TEMP/android-classes" KeyEnvelope.java SecureRecordStore.java AndroidKeyProvider.java PrivateStoreLifecycle.java PrivateStoreRootPolicy.java AndroidPrivateStore.java
+          javac --release 8 -Xlint:all,-options,-deprecation -Werror -cp "$sdk" -d "$RUNNER_TEMP/android-classes" KeyEnvelope.java SecureRecordStore.java AndroidKeyProvider.java PrivateStoreLifecycle.java PrivateStoreRootPolicy.java AndroidPrivateStore.java AndroidHardwareProbe.java
+          bash -n build_hardware_probe.sh
+          test -s "$RUNNER_TEMP/android-classes/dev/idroid/phase7/AndroidHardwareProbe.class"
           test -s "$RUNNER_TEMP/android-classes/dev/idroid/phase7/AndroidKeyProvider.class"
           test -s "$RUNNER_TEMP/android-classes/dev/idroid/phase7/AndroidPrivateStore.class"
           echo "Android SDK compile only; hardware execution, integration, and credential safety NOT verified."
