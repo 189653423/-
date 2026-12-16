@@ -9,4 +9,4 @@ jobs:
   focused:
     uses: ./.github/workflows/phase7-fileport-kernel.yml
     with:
-      scope: services
+      scope: local-api
