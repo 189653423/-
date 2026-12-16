@@ -1,0 +1,18 @@
+name: Latest iDroid Phase 7 local candidate APK
+on:
+  push:
+    branches: [stability-apple-services]
+    paths: ['.github/workflows/phase7-candidate-apk.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  candidate:
+    uses: ./.github/workflows/apk.yml
+    with:
+      phase7_local_candidate: true
+      # Artifact build only: ephemeral signing if the persistent key is absent.
+      # This is not authorization to uninstall/update an existing installation.
+      allow_fresh_signing: true
+    secrets:
+      ANDROID_KEYSTORE: ${{ secrets.ANDROID_KEYSTORE }}
