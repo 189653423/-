@@ -47,4 +47,47 @@ class HeadlessStageTests(unittest.TestCase):
         self.probe.symlink_to("/etc/hosts")
         with self.assertRaises(ValueError):stage(self.root)
 
+    def prepare_local(self):
+        native=self.root/"usr/local/bin/local-services"
+        native.touch()
+        coordinator=self.root/"usr/sbin/filecoordinationd"
+        coordinator.parent.mkdir(parents=True)
+        coordinator.touch()
+        stock={"Label":"com.apple.filecoordinationd","ProgramArguments":["/usr/sbin/filecoordinationd"],
+               "UserName":"mobile","MachServices":{"com.apple.filecoordination":True}}
+        jobs=dict(self.stock, coordinator=stock)
+        write(self.root/CACHE,{"LaunchDaemons":jobs})
+        write(self.root/(str(CACHE)+".orig"),{"LaunchDaemons":jobs})
+        return stock
+
+    def test_local_scope_preserves_coordinator_identity(self):
+        stock=self.prepare_local()
+        stage(self.root,True)
+        jobs=read(self.root/CACHE)["LaunchDaemons"]
+        self.assertEqual(jobs["coordinator"],dict(stock,RunAtLoad=True))
+        job=jobs["/System/Library/LaunchDaemons/dev.idroid.phase7.headless-files.plist"]
+        self.assertEqual(job["ProgramArguments"],["/usr/local/bin/local-services","files","--headless-files"])
+        self.assertEqual(job["UserName"],"mobile")
+        self.assertEqual(jobs["stock"],self.stock["stock"])
+
+    def test_missing_local_binary_never_commits_partial_stage(self):
+        self.prepare_local()
+        (self.root/"usr/local/bin/local-services").unlink()
+        saved=(self.root/CACHE).read_bytes()
+        with self.assertRaises(ValueError):stage(self.root,True)
+        self.assertEqual(saved,(self.root/CACHE).read_bytes())
+
+    def test_headless_acceptance_requires_native_evidence(self):
+        from check_headless_files import evaluate
+        probe="\n".join(("diagnostic-headless-files=1","local-mode=files","foundation-atomic-roundtrips=16",
+                         "foundation-rename-enumeration=pass","foundation-coordinated-roundtrips=8",
+                         "foundation-delete=pass","vnode-native-kevent=pass","local-finished=1"))
+        boot="offline namespace verified\nexec /usr/local/bin/local-services: dyld fixture\nexec /usr/sbin/filecoordinationd: dyld fixture"
+        self.assertTrue(evaluate(probe,boot)["passed"])
+        for marker in probe.splitlines():
+            self.assertFalse(evaluate(probe.replace(marker,""),boot)["passed"],marker)
+        for marker in boot.splitlines():
+            self.assertFalse(evaluate(probe,boot.replace(marker,""))["passed"],marker)
+        self.assertFalse(evaluate(probe+"\nvnode-native-failed=write",boot)["passed"])
+
 if __name__=="__main__":unittest.main()
