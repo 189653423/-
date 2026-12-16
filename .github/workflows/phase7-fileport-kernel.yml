@@ -41,8 +41,10 @@ jobs:
           cd phase7-lab
           bash -n group1_execute.sh
           bash -n store_cloud_execute.sh
+          bash -n keychain_execute.sh
+          python3 -m py_compile check_keychain_batch.py check_headless_files.py
           python3 -m py_compile stage_headless_fileport.py group1_*.py check_group1.py test_group1*.py stage_store_cloud.py check_store_cloud.py test_store_cloud.py fileport_kernel_patch.py
-          python3 -m unittest -v test_group1.py test_group1_observations.py test_group1_contract.py test_service_keyboard.py test_service_manual.py test_service_retry.py test_panel_services.py test_local_services.py test_panel_capture.py test_settings.py test_offline_exec.py test_store_cloud.py test_headless_fileport.py
+          python3 -m unittest -v test_group1.py test_group1_observations.py test_group1_contract.py test_service_keyboard.py test_service_manual.py test_service_retry.py test_panel_services.py test_local_services.py test_panel_capture.py test_settings.py test_offline_exec.py test_store_cloud.py test_headless_fileport.py test_keychain_batch.py
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -144,6 +146,18 @@ jobs:
           cp build/guest-dns/idroid-dns build/guest/
           cp build/guest-installer/idroid-installd build/guest/
           # No private entitlement signing of settings-probe.
+      - name: Build synthetic Keychain owner and foreign group probes
+        if: env.PHASE7_SCOPE == 'local-api' || env.PHASE7_SCOPE == 'full'
+        run: |
+          set -euxo pipefail
+          cd "$RUNNER_TEMP/idroid-src"
+          for role in owner other; do
+            flag=0; if [ "$role" = owner ]; then flag=1; fi
+            xcrun --sdk iphoneos clang -arch arm64e -miphoneos-version-min=16.0 -O1 -fobjc-arc -DOWNER="$flag" -framework Foundation -framework Security "$GITHUB_WORKSPACE/phase7-lab/keychain_probe.m" -o "build/guest/phase7-key-$role"
+            python3 -c 'import plistlib,sys; group="IDROIDTEST.dev.idroid.phase7."+sys.argv[1]; print(plistlib.dumps({"application-identifier":group,"keychain-access-groups":[group]}).decode(),end="")' "$role" > "$RUNNER_TEMP/phase7-$role.plist"
+            codesign -fs - --entitlements "$RUNNER_TEMP/phase7-$role.plist" "build/guest/phase7-key-$role"
+          done
+          python3 "$GITHUB_WORKSPACE/phase7-lab/test_integrity.py" build/guest/phase7-key-owner build/guest/phase7-key-other
       - uses: actions/upload-artifact@v4
         with:
           name: phase7-fileport-kernel-guest
@@ -244,6 +258,9 @@ jobs:
       - name: Execute native Store and Cloud startup in a second offline boot
         if: always() && steps.prepare_firmware.conclusion == 'success' && env.PHASE7_SCOPE == 'full'
         run: bash "$GITHUB_WORKSPACE/phase7-lab/store_cloud_execute.sh"
+      - name: Native Keychain synthetic CRUD, foreign denial and reboot
+        if: always() && steps.prepare_firmware.conclusion == 'success' && (env.PHASE7_SCOPE == 'local-api' || env.PHASE7_SCOPE == 'full')
+        run: bash "$GITHUB_WORKSPACE/phase7-lab/keychain_execute.sh"
       - name: Publish concise acceptance evidence even on failure
         if: always()
         run: |
@@ -291,6 +308,12 @@ jobs:
             ${{ runner.temp }}/group1-panel/*.json
             ${{ runner.temp }}/group1-panel/receiver.log
             ${{ runner.temp }}/group1-panel/local-destination.tsv
+            ${{ runner.temp }}/keychain-results.json
+            ${{ runner.temp }}/key-seed.log
+            ${{ runner.temp }}/key-cross.log
+            ${{ runner.temp }}/key-verify.log
+            ${{ runner.temp }}/keychain-seed-boot.log
+            ${{ runner.temp }}/keychain-verify-boot.log
             ${{ runner.temp }}/local-api-results.json
             ${{ runner.temp }}/local-files.log
             ${{ runner.temp }}/local-contacts.log
