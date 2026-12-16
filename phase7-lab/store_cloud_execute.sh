@@ -22,6 +22,10 @@ else
     cp "$RUNNER_TEMP/phase7-stock-launchd.plist" "$root/System/Library/xpc/launchd.plist"
     cp "$RUNNER_TEMP/phase7-stock-disabled.plist" "$root/private/var/db/com.apple.xpc.launchd/disabled.plist"
 fi
+if [[ "$scope" == local-api || "$scope" == full ]]; then
+    cp "$root/System/Library/xpc/launchd.plist" "$RUNNER_TEMP/phase7-keychain-stock-launchd.plist"
+    cp "$root/private/var/db/com.apple.xpc.launchd/disabled.plist" "$RUNNER_TEMP/phase7-keychain-stock-disabled.plist"
+fi
 for probe in account-startup store-cloud-startup; do
     install -D -m 0755 "build/guest/$probe" "$root/usr/local/bin/$probe"
 done
