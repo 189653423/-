@@ -8,6 +8,7 @@ import java.nio.channels.FileLock;
 import java.nio.file.*;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.nio.file.attribute.UserPrincipal;
+import java.nio.file.attribute.BasicFileAttributes;
 import java.security.GeneralSecurityException;
 import java.security.SecureRandom;
 import java.nio.charset.StandardCharsets;
@@ -54,6 +55,7 @@ public final class PrivateStoreLifecycle {
     }
     private final Path parent;
     private final UserPrincipal owner;
+    private final Object parentKey;
     private final Keys keys;
 
     public PrivateStoreLifecycle(Path parent, Keys keys) throws IOException {
@@ -61,9 +63,21 @@ public final class PrivateStoreLifecycle {
         this.parent=parent.toAbsolutePath().normalize();
         this.owner=Files.getOwner(this.parent,LinkOption.NOFOLLOW_LINKS);
         this.keys=keys;
-        privateDirectory(this.parent);
-        if(!this.parent.toRealPath().equals(this.parent))
+        this.parentKey=fileKey(this.parent);
+        verifyParent();
+    }
+    private static Object fileKey(Path p) throws IOException {
+        return Files.readAttributes(p,BasicFileAttributes.class,LinkOption.NOFOLLOW_LINKS).fileKey();
+    }
+    private static void sameIdentity(Path p,Object expected) throws IOException {
+        if(expected!=null && !expected.equals(fileKey(p)))
+            throw new IOException("private path identity changed");
+    }
+    private void verifyParent() throws IOException {
+        privateDirectory(parent);
+        if(!parent.toRealPath().equals(parent))
             throw new IOException("canonical private parent required");
+        sameIdentity(parent,parentKey);
     }
     private void privateDirectory(Path p) throws IOException {
         if(!Files.isDirectory(p,LinkOption.NOFOLLOW_LINKS) ||
@@ -88,7 +102,7 @@ public final class PrivateStoreLifecycle {
         // Java file locks in one JVM can overlap; serialize all local lifecycle
         // callers as well as cooperating host processes.
         synchronized(PrivateStoreLifecycle.class) {
-            privateDirectory(parent);
+            verifyParent();
             Path lock=parent.resolve(LOCK);
             if(initialize) {
                 try {
@@ -98,11 +112,13 @@ public final class PrivateStoreLifecycle {
             // Read/open must not create even a lock file, including after
             // incomplete initialization or deletion of a lifecycle lock.
             privateFile(lock);
+            Object lockKey=fileKey(lock);
             try(FileChannel ch=FileChannel.open(lock,StandardOpenOption.WRITE,LinkOption.NOFOLLOW_LINKS);
                 FileLock held=ch.lock()) {
                 if(!held.isValid())throw new IOException("lifecycle lock unavailable");
-                privateDirectory(parent);
+                verifyParent();
                 privateFile(lock);
+                sameIdentity(lock,lockKey);
                 Path dir=parent.resolve(DIR);
                 Path ready=dir.resolve(".initialized");
                 if(initialize) {
@@ -111,6 +127,8 @@ public final class PrivateStoreLifecycle {
                     Files.createDirectory(dir,PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rwx------")));
                     syncDirectory(parent);
                     privateDirectory(dir);
+                    verifyParent();
+                    sameIdentity(lock,lockKey);
                     KeyEnvelope envelope=keys.createNew();
                     byte[] identity=new byte[READY.length+ID_BYTES];
                     new SecureRandom().nextBytes(identity);
@@ -132,6 +150,8 @@ public final class PrivateStoreLifecycle {
                 privateFile(ready);
                 byte[] marker=readMarker(ready);
                 // No createNew on any open failure, even for an empty store.
+                verifyParent();
+                sameIdentity(lock,lockKey);
                 KeyEnvelope envelope=keys.openExisting();
                 byte[] identity=envelope.open(marker,MARKER_CONTEXT);
                 return new SecureRecordStore(dir,envelope,profile(identity));
