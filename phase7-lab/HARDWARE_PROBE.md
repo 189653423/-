@@ -27,8 +27,8 @@ Use a fresh install of the disposable test package, not the existing iDroid app:
 
 Record each command's raw instrumentation result, Android OS/API and test device
 model. Require INSTRUMENTATION_CODE: -1 and the exact markers:
-- initialize=PASS and hardware=TEE or StrongBox (hardware-pre-31 on API 26–30)
-- reopen-tamper-cross-record-delete=PASS and hardware marker
+- initialize=PASS, opaque-initialize=PASS and hardware=TEE or StrongBox (hardware-pre-31 on API 26–30)
+- reopen-tamper-cross-record-delete=PASS, opaque-reopen-context-retire=PASS and hardware marker
 - missing-key-no-regeneration=PASS
 
 An exception, missing marker, or any other result is failure, not a software-key
@@ -41,3 +41,8 @@ disposable probe afterwards:
 No hardware attestation, Apple SEP, rollback resistance, or real credential
 isolation is proven by this test. Never enable Apple account login on its basis
 alone.
+
+Opaque references exercise the original key-length-plus-eight capacity with
+synthetic 32-byte input, fresh-process reopen, wrong bag/class/namespace,
+reference mutation and retirement. The format is local and stateful, not
+Apple-compatible ciphertext. No guest IPC is exposed by this adapter.
