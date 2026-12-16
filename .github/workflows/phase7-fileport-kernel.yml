@@ -6,9 +6,9 @@ on:
   workflow_dispatch:
     inputs:
       scope:
-        description: 'host = short regressions; services = native headless; files = UI; full = all current acceptance + APK gate'
+        description: 'host = quick; services = native headless; local-api = headless filesystem; files = UI; full = all current acceptance + APK gate'
         type: choice
-        options: [host, services, files, full]
+        options: [host, services, local-api, files, full]
         default: host
   workflow_call:
     inputs:
@@ -35,7 +35,7 @@ jobs:
       - uses: actions/checkout@v4
       - name: Validate requested scope
         run: |
-          case "$PHASE7_SCOPE" in host|services|files|full) ;; *) exit 2 ;; esac
+          case "$PHASE7_SCOPE" in host|services|local-api|files|full) ;; *) exit 2 ;; esac
       - name: Short host-only syntax, local-directory label and individual deletion regressions
         run: |
           cd phase7-lab
@@ -178,7 +178,7 @@ jobs:
           name: phase7-fileport-kernel-guest
           path: ${{ runner.temp }}/idroid-src/build/guest
       - name: Install local visual label recognizer only for Files
-        if: matrix.target == 'files' && env.PHASE7_SCOPE != 'services'
+        if: matrix.target == 'files' && env.PHASE7_SCOPE != 'services' && env.PHASE7_SCOPE != 'local-api'
         run: |
           if ! command -v tesseract >/dev/null || ! tesseract --list-langs 2>/dev/null | grep -qx eng; then
             sudo apt-get update
@@ -221,16 +221,16 @@ jobs:
           build/host/fwprep install -local-ipsw -firmware "$IDROID_LOCAL_DIR/firmware" -root "$IDROID_LOCAL_DIR/root" -ikernel "$PWD/build/android/ikernel" < "$IDROID_LOCAL_DIR/fw.ipsw" 2>&1 | grep -v '^progress ' | tail -60
           rm -f "$IDROID_LOCAL_DIR/fw.ipsw"
       - name: Execute the complete group 1 target in native isolated firmware
-        if: env.PHASE7_SCOPE != 'services'
+        if: env.PHASE7_SCOPE != 'services' && env.PHASE7_SCOPE != 'local-api'
         run: bash "$GITHUB_WORKSPACE/phase7-lab/group1_execute.sh"
       - name: Require actual native vnode event delivery
-        if: always() && env.SERVICE_TARGET == 'files' && env.PHASE7_SCOPE != 'services'
+        if: always() && env.SERVICE_TARGET == 'files' && env.PHASE7_SCOPE != 'services' && env.PHASE7_SCOPE != 'local-api'
         run: |
           set -euxo pipefail
           grep -Fxq 'vnode-native-kevent=pass' "$RUNNER_TEMP/local-files.log"
           ! grep -q '^vnode-native-failed=' "$RUNNER_TEMP/local-files.log"
       - name: Execute scoped services and fileport without graphical boot
-        if: env.PHASE7_SCOPE == 'services'
+        if: env.PHASE7_SCOPE == 'services' || env.PHASE7_SCOPE == 'local-api'
         run: bash "$GITHUB_WORKSPACE/phase7-lab/store_cloud_execute.sh"
       - name: Require actual native lifetime, transfer and isolation negative-control markers
         if: always()
@@ -255,7 +255,7 @@ jobs:
           print("### Selected scope: "+scope)
           print("### Group 1: "+os.environ["SERVICE_TARGET"])
           if not p.is_file():
-              print("UI not requested; no UI acceptance." if scope=="services" else "Native acceptance did not complete; see the failed step.")
+              print("UI not requested; no UI acceptance." if scope in ("services","local-api") else "Native acceptance did not complete; see the failed step.")
           else:
               d=json.loads(p.read_text())
               print("**"+("Passed in stated scope" if d.get("passed") else "Not passed")+"**")
@@ -264,6 +264,10 @@ jobs:
                   print("- "+("PASS" if v else "FAIL")+": "+k)
               if os.environ["SERVICE_TARGET"]=="provider":
                   print("Positive registered-provider domain access: NOT VERIFIED.")
+          local=Path(os.environ["RUNNER_TEMP"])/"local-api-results.json"
+          if scope=="local-api":
+              print("### Headless filesystem operations (not GUI)")
+              print(local.read_text() if local.is_file() else "Headless acceptance did not complete.")
           q=Path(os.environ["RUNNER_TEMP"])/"store-cloud-results.json"
           print("### Store / Cloud original-service startup (offline)")
           if q.is_file():
@@ -287,6 +291,7 @@ jobs:
             ${{ runner.temp }}/group1-panel/*.json
             ${{ runner.temp }}/group1-panel/receiver.log
             ${{ runner.temp }}/group1-panel/local-destination.tsv
+            ${{ runner.temp }}/local-api-results.json
             ${{ runner.temp }}/local-files.log
             ${{ runner.temp }}/local-contacts.log
             ${{ runner.temp }}/service-inventory.json
