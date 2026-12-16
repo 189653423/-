@@ -127,6 +127,28 @@ public final class PrivateStoreLifecycleTest {
             Path permissions=sub(root,"permissions");
             Files.setPosixFilePermissions(permissions,PosixFilePermissions.fromString("rwxr-xr-x"));
             reject(()->new PrivateStoreLifecycle(permissions,linkKeys));
+            // An already constructed lifecycle must not create keys or
+            // lock files in a replacement directory with identical mode.
+            Path original=sub(root,"identity");
+            check(Files.readAttributes(original,java.nio.file.attribute.BasicFileAttributes.class).fileKey()!=null);
+            TestKeys identityKeys=new TestKeys();
+            PrivateStoreLifecycle pinned=new PrivateStoreLifecycle(original,identityKeys);
+            Path displaced=Files.move(original,root.resolve("identity-old"));
+            sub(root,"identity");
+            reject(()->pinned.initialize());
+            reject(()->pinned.openExisting());
+            check(identityKeys.creates==0 && identityKeys.opens==0);
+            check(!Files.exists(original.resolve("idroid-secure-v1.lock"),LinkOption.NOFOLLOW_LINKS));
+            Files.delete(original);
+            Files.createSymbolicLink(original,displaced);
+            reject(()->pinned.initialize());
+            reject(()->pinned.openExisting());
+            check(identityKeys.creates==0 && identityKeys.opens==0);
+            Files.delete(original);
+            Files.move(displaced,original);
+            pinned.initialize().put("synthetic",value);
+            check(Arrays.equals(value,pinned.openExisting().get("synthetic")));
+            System.out.println("PASS: parent replacement and symlink rejection before lock creation or key access");
             Path concurrent=sub(root,"concurrent");
             TestKeys shared=new TestKeys();
             ExecutorService pool=Executors.newFixedThreadPool(2);
