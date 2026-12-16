@@ -37,7 +37,9 @@ app_process=${app_path##*/}
 uid=$(id -u); gid=$(id -g); soft=$(ulimit -Sn); host_net=$(readlink /proc/self/ns/net)
 panel="$RUNNER_TEMP/group1-panel"
 mkdir -p "$panel"
-timeout --signal=TERM --kill-after=10s 930s sudo unshare --net -- sh -ec '
+crud=0; boot_timeout=930; boot_budget=880
+if [ "${PHASE7_SCOPE:-full}" = files-crud ]; then crud=1; boot_timeout=1150; boot_budget=1100; fi
+timeout --signal=TERM --kill-after=10s "${boot_timeout}s" sudo unshare --net -- sh -ec '
   ip link set lo up
   test -z "$(ip -o link show | grep -v " lo:")"
   test -z "$(ip route show default)"
@@ -45,12 +47,16 @@ timeout --signal=TERM --kill-after=10s 930s sudo unshare --net -- sh -ec '
   ulimit -Sn "$4"
   exec setpriv --reuid="$1" --regid="$2" --init-groups --no-new-privs --reset-env -- sh -ec '"'"'
     python3 "$1" "$2" "$3"
-    python3 "$6" "$7" "$5" "$8" > "$7/receiver.log" 2>&1 &
+    if [ "$9" = 1 ]; then
+      python3 "$6" "$7" "$5" "$8" --folder-crud > "$7/receiver.log" 2>&1 &
+    else
+      python3 "$6" "$7" "$5" "$8" > "$7/receiver.log" 2>&1 &
+    fi
     echo $! > "$7/receiver.pid"
     export IDROID_PANEL_BIND=127.0.0.1
     exec "$4" --root "$5" --local-dns --log load,missing --only lockdownd,socket-identity-probe,fileport-capability-probe,SpringBoard,Preferences,Contacts,Files,group1-native,local-services,contactsd,fileproviderd,filecoordinationd,bird --panel-port 27042 /sbin/launchd
-  '"'"' sh "$7" "$1" "$5" "$3" "$6" "$8" "$9" "${10}"
-' sh "$uid" "$gid" "$IK" "$soft" "$host_net" "$root" "$lab/offline_exec.py" "$lab/group1_panel.py" "$panel" "$SERVICE_TARGET" > "$RUNNER_TEMP/group1-boot.log" 2>&1 &
+  '"'"' sh "$7" "$1" "$5" "$3" "$6" "$8" "$9" "${10}" "${11}"
+' sh "$uid" "$gid" "$IK" "$soft" "$host_net" "$root" "$lab/offline_exec.py" "$lab/group1_panel.py" "$panel" "$SERVICE_TARGET" "$crud" > "$RUNNER_TEMP/group1-boot.log" 2>&1 &
 boot=$!
 stop_guest() {
   if [ -f "$panel/receiver.pid" ]; then
@@ -63,7 +69,7 @@ stop_guest() {
 }
 trap 'stop_guest' EXIT
 live_pid=""; consecutive=0; post=0; observed=0; absent_after_launch=0
-deadline=$((SECONDS+880))
+deadline=$((SECONDS+boot_budget))
 : > "$RUNNER_TEMP/group1-process.log"
 native="$root/private/var/tmp/phase7-group1-native.log"
 while [ "$SECONDS" -lt "$deadline" ]; do
@@ -161,6 +167,10 @@ while [ "$SECONDS" -lt "$deadline" ]; do
   else
     absent_after_launch=0
   fi
+  if [ -f "$panel/crud-failed.json" ]; then
+    echo "group1-folder-crud-unverified"
+    break
+  fi
   if [ -f "$panel/delete-timeout.json" ]; then
     echo "group1-native-backspace-unverified"
     break
@@ -180,7 +190,7 @@ while [ "$SECONDS" -lt "$deadline" ]; do
   # In the focused diagnostic, a terminal local prerequisite failure makes
   # the GUI launch impossible. Preserve failed acceptance instead of waiting
   # through the remaining boot budget. Full mode retains the original policy.
-  if [ "${PHASE7_SCOPE:-full}" = files ] && [[ "$SERVICE_TARGET" == files || "$SERVICE_TARGET" == contacts ]]; then
+  if [[ "${PHASE7_SCOPE:-full}" == files || "${PHASE7_SCOPE:-full}" == files-crud ]] && [[ "$SERVICE_TARGET" == files || "$SERVICE_TARGET" == contacts ]]; then
     if grep -q '^local-failed=' "$root/private/var/tmp/phase7-local-$SERVICE_TARGET.log" 2>/dev/null ||
        grep -qx 'activation=fail' "$root/private/var/tmp/phase7-socket-activation.log" 2>/dev/null; then
       echo "group1-focused-terminal-prerequisite-failure"
@@ -205,7 +215,9 @@ for name in account-startup home socket-activation fileport-capability group1-na
 done
 status=0
 test "$observed" = 1 || status=1
-python3 "$lab/check_group1.py" "$RUNNER_TEMP" "$SERVICE_TARGET" "$app_path" "${live_pid:-0}" "$post" | tee "$RUNNER_TEMP/group1-results.json" || status=1
+crud_args=()
+if [ "$crud" = 1 ]; then crud_args+=("$root"); fi
+python3 "$lab/check_group1.py" "$RUNNER_TEMP" "$SERVICE_TARGET" "$app_path" "${live_pid:-0}" "$post" "${crud_args[@]}" | tee "$RUNNER_TEMP/group1-results.json" || status=1
 python3 "$lab/check_account_startup.py" "$RUNNER_TEMP/account-manifest.json" "$RUNNER_TEMP/group1-boot.log" "$RUNNER_TEMP/account-startup.log" | tee "$RUNNER_TEMP/account-results.json" || status=1
 grep -qx 'phase7-home-event=received' "$RUNNER_TEMP/home.log" || status=1
 grep -qx 'phase7-home-marker=written' "$RUNNER_TEMP/home.log" || status=1
