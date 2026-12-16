@@ -49,7 +49,7 @@ def matching_dirs(root,name):
         for d in list(dirs):
             path=Path(parent)/d
             if path.is_symlink():dirs.remove(d);continue
-            if d==name:
+            if d.casefold()==name:
                 s=path.lstat()
                 if not stat.S_ISDIR(s.st_mode):raise ValueError("unexpected fixture type")
                 matches.append({"path":str(path.relative_to(root)),"dev":s.st_dev,"ino":s.st_ino})
@@ -78,9 +78,10 @@ class FolderJourney:
         self.failed=True
     def update(self,sock,frame,pid):
         if self.done or self.failed:return
-        if pid!=self.pid:return self.fail(frame,"target-pid-changed")
         now=time.monotonic()
         if now-self.start>40:return self.fail(frame,"phase-timeout")
+        if pid is None:return
+        if pid!=self.pid:return self.fail(frame,"target-pid-changed")
         if frame[2]<=self.last_action or now-self.start<2 or now-self.last_read<5:return
         if self.reads>=5:return self.fail(frame,"recognition-budget")
         self.last_read=now;self.reads+=1
