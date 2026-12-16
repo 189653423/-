@@ -26,6 +26,21 @@ public final class AndroidHardwareProbe extends Instrumentation {
     private static final String PACKAGE="dev.idroid.phase7.hardwareprobe";
     private static final String ALIAS="dev.idroid.phase7.local-wrap.v1";
     private static final byte[] FIXTURE={0x49,0x44,0x52,0x4f,0x49,0x44,0x2d,0x54,0x45,0x53,0x54};
+    private static byte[] opaqueFixture() {
+        byte[] key=new byte[32];
+        Arrays.fill(key,(byte)0x3c);
+        return key;
+    }
+    private static OpaqueKeyStore opaque(SecureRecordStore store) {
+        return new OpaqueKeyStore(store,"hardware-probe");
+    }
+    private static void rejectOpaque(OpaqueKeyStore store,long bag,long cls,byte[] token) throws Exception {
+        try {
+            byte[] unexpected=store.unwrap(bag,cls,token);
+            Arrays.fill(unexpected,(byte)0);
+        } catch(IOException|GeneralSecurityException expected) {return;}
+        throw new GeneralSecurityException("invalid opaque reference accepted");
+    }
     private String mode;
     @Override public void onCreate(Bundle args) {
         super.onCreate(args);
@@ -72,6 +87,12 @@ public final class AndroidHardwareProbe extends Instrumentation {
         require(!keys().containsAlias(ALIAS),"open created a key");
         SecureRecordStore store=AndroidPrivateStore.initialize(app);
         store.put("synthetic",FIXTURE);
+        byte[] key=opaqueFixture();
+        byte[] token=opaque(store).wrap(1,7,key);
+        require(token.length==40,"opaque wrap ABI length");
+        store.put("opaque-test-reference",token);
+        require(Arrays.equals(key,opaque(store).unwrap(1,7,token)),"initial opaque reference");
+        result.putString("opaque-initialize","PASS");
         store.put("init-pid",ByteBuffer.allocate(4).putInt(Process.myPid()).array());
         require(Arrays.equals(FIXTURE,store.get("synthetic")),"initial authenticated roundtrip");
         Path dir=directory(app);
@@ -87,6 +108,18 @@ public final class AndroidHardwareProbe extends Instrumentation {
         SecureRecordStore store=AndroidPrivateStore.openExisting(app);
         require(Arrays.equals(FIXTURE,store.get("synthetic")),"persisted fixture");
         require(ByteBuffer.wrap(store.get("init-pid")).getInt()!=Process.myPid(),"fresh process required");
+        byte[] token=store.get("opaque-test-reference");
+        OpaqueKeyStore keys=opaque(store);
+        require(Arrays.equals(opaqueFixture(),keys.unwrap(1,7,token)),"persisted opaque reference");
+        rejectOpaque(keys,2,7,token);
+        rejectOpaque(keys,1,8,token);
+        rejectOpaque(new OpaqueKeyStore(store,"foreign"),1,7,token);
+        byte[] changed=token.clone();changed[changed.length-1]^=1;
+        rejectOpaque(keys,1,7,changed);
+        keys.retire(1,7,token);
+        rejectOpaque(keys,1,7,token);
+        store.remove("opaque-test-reference");
+        result.putString("opaque-reopen-context-retire","PASS");
         Path dir=directory(app);
         Path file=dir.resolve("synthetic.key");
         byte[] original=Files.readAllBytes(file);
