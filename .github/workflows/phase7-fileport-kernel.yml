@@ -54,8 +54,8 @@ jobs:
           set -euxo pipefail
           cd phase7-lab
           mkdir -p "$RUNNER_TEMP/storage-classes"
-          javac --release 8 -Xlint:all,-options -Werror -d "$RUNNER_TEMP/storage-classes" KeyEnvelope.java SecureRecordStore.java SecureRecordStoreTest.java SecureRecordProcessTest.java PrivateStoreLifecycle.java PrivateStoreLifecycleTest.java PrivateStoreRootPolicy.java PrivateStoreRootPolicyTest.java
-          for test in SecureRecordStoreTest SecureRecordProcessTest PrivateStoreLifecycleTest PrivateStoreRootPolicyTest; do
+          javac --release 8 -Xlint:all,-options -Werror -d "$RUNNER_TEMP/storage-classes" KeyEnvelope.java SecureRecordStore.java SecureRecordStoreTest.java SecureRecordProcessTest.java PrivateStoreLifecycle.java PrivateStoreLifecycleTest.java PrivateStoreRootPolicy.java PrivateStoreRootPolicyTest.java OpaqueKeyStore.java OpaqueKeyStoreTest.java
+          for test in SecureRecordStoreTest SecureRecordProcessTest PrivateStoreLifecycleTest PrivateStoreRootPolicyTest OpaqueKeyStoreTest; do
             java -cp "$RUNNER_TEMP/storage-classes" "dev.idroid.phase7.$test"
           done
       - name: HID ring concurrency and bounds regression
